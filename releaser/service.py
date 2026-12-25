@@ -16,7 +16,9 @@ man ansehen kann, dann die Ausführung.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -424,28 +426,84 @@ def perform_rename(release: Release, root: str | Path,
     # weiss niemand mehr, wie es vorher hiess. Deshalb ein Protokoll.
     from . import undo as undo_journal
 
-    plan.journal = undo_journal.record(((op.src, op.dst) for op in done),
-                                       release.dirname)
-    return plan, current_root(release, root)
-
-
-def current_root(release: Release, fallback: Path) -> Path:
-    """Wurzelverzeichnis des Releases nach einer Umbenennung."""
-    if not release.tracks or not release.tracks[0].path:
-        return fallback
-    path = Path(release.tracks[0].path).parent
-    while path.name != release.dirname and path != path.parent:
-        path = path.parent
-    return path if path != path.parent else fallback
+    plan.journal = undo_journal.record(
+        ((op.src, op.dst) for op in done), release.dirname,
+        stages=[len(list(ops)) for _kind, ops in groupby(done,
+                                                         lambda op: op.kind)])
+    # Der Plan weiss, wo der Ordner jetzt liegt. Frueher wurde er vom ersten
+    # Track aus am Namen gesucht - und hiess der CD-Ordner wie das Release,
+    # galt CD 1 als das ganze Release.
+    return plan, next((op.dst for op in done if op.kind == "root"), root)
 
 
 # -------------------------------------------------------- Begleitdateien
 
 
+def read_template(options: BuildOptions) -> Optional[Template]:
+    """Die Vorlage für die .nfo, fertig gelesen - ``None``, wenn keine .nfo
+    gewünscht ist.
+
+    Ein eigener Schritt, damit er *vor* dem ersten Schreiben stehen kann:
+    Fehlte die Vorlage, fiel das früher erst auf, wenn Tags und Umbenennung
+    erledigt und mit ``--clean`` die alten Begleitdateien schon gelöscht waren.
+    """
+    if not options.nfo:
+        return None
+    if options.template is None:
+        raise ValueError("für die .nfo wird eine Vorlage gebraucht")
+    return Template.from_file(options.template, codepage=options.codepage)
+
+
 def build(release: Release, root: str | Path, options: BuildOptions,
-          naming: Optional[NamingProfile] = None) -> BuildOutcome:
-    """Erzeugt .nfo, .sfv und .m3u für ein bereits eingelesenes Release."""
+          naming: Optional[NamingProfile] = None,
+          template: Optional[Template] = None) -> BuildOutcome:
+    """Erzeugt .nfo, .sfv und .m3u für ein bereits eingelesenes Release.
+
+    Geht dabei etwas schief, ist danach alles wie vorher: was schon angelegt
+    war, verschwindet, was überschrieben oder aufgeräumt wurde, kommt zurück.
+    """
     root = Path(root)
+    template = template or read_template(options)
+    companions = _read_companions(root)
+    try:
+        return _build(release, root, options, naming, template)
+    except BaseException:
+        _restore_companions(root, companions)
+        raise
+
+
+def _read_companions(root: Path) -> dict[Path, Optional[bytes]]:
+    from .companions import find_companions
+
+    found: dict[Path, Optional[bytes]] = {}
+    for path in find_companions(root):
+        try:
+            found[path] = path.read_bytes()
+        except OSError:
+            found[path] = None          # gibt es, laesst sich aber nicht sichern
+    return found
+
+
+def _restore_companions(root: Path,
+                        before: dict[Path, Optional[bytes]]) -> None:
+    """Stellt den Stand vor einem gescheiterten Lauf wieder her."""
+    from .companions import find_companions
+
+    for path in find_companions(root):
+        if path not in before:
+            with suppress(OSError):
+                path.unlink()
+    for path, content in before.items():
+        if content is None:
+            continue
+        with suppress(OSError):
+            if not path.is_file() or path.read_bytes() != content:
+                path.write_bytes(content)
+
+
+def _build(release: Release, root: Path, options: BuildOptions,
+           naming: Optional[NamingProfile],
+           template: Optional[Template]) -> BuildOutcome:
     # Ohne ausdrueckliches Profil die gemeinsame Voreinstellung nehmen, nicht
     # die Bibliotheksvorgabe - sonst benennt ein Aufruf ohne Profil anders als
     # jede Oberflaeche.
@@ -461,10 +519,7 @@ def build(release: Release, root: str | Path, options: BuildOptions,
 
         outcome.removed = remove_companions(root)
 
-    if options.nfo:
-        if options.template is None:
-            raise ValueError("für die .nfo wird eine Vorlage gebraucht")
-        template = Template.from_file(options.template, codepage=options.codepage)
+    if template is not None:
         target = root / companion_name(release, ".nfo", naming)
         write_nfo(target,
                   template.render(release, Settings(codepage=options.codepage)),
@@ -528,6 +583,9 @@ def process(directory: str | Path, options: BuildOptions,
     release, root = scanned.release, scanned.root
     outcome = BuildOutcome(root=root, warnings=list(scanned.warnings))
     naming = naming or naming_from_config()
+    # Vor dem ersten Schreiben - und festgehalten, falls die Vorlage in dem
+    # Ordner liegt, der gleich umbenannt wird
+    template = read_template(options)
 
     future = root.name
     if do_rename:
@@ -565,7 +623,7 @@ def process(directory: str | Path, options: BuildOptions,
             outcome.collisions = list(plan.collisions)
             return outcome
 
-    built = build(release, root, options, naming)
+    built = build(release, root, options, naming, template)
     outcome.root = built.root
     outcome.created = built.created
     outcome.removed = built.removed

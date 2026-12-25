@@ -194,7 +194,10 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
         found = beside or named
         return found[0] if len(found) == 1 else None
 
-    for cue_path in sorted(root.rglob("*.cue")):
+    # Ohne Ruecksicht auf die Schreibweise: "Mix.CUE" vom Windows-Ripper
+    # wurde unter Linux uebersehen
+    for cue_path in sorted(p for p in root.rglob("*")
+                           if p.suffix.lower() == ".cue" and p.is_file()):
         try:
             sheet = read_cue(cue_path)
         except OSError as exc:
@@ -211,6 +214,12 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
             continue
 
         cue_file, info = targets[0]
+        if not cue_file.tracks:
+            # Sonst ersetzte die leere Liste den Track der Datei, und das
+            # Release verlor sie
+            warnings.append(f"{cue_path.name}: enthält keine Tracks - CUE "
+                            "wird ignoriert")
+            continue
         close_durations(sheet, {cue_file.name: info.duration,
                                 _cue_basename(cue_file.name): info.duration})
 
@@ -239,6 +248,7 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
                 # des Releases stimmt und nicht mit jedem Track wächst.
                 size_bytes=int(total * (t.duration or 0.0) / length),
                 artist=t.performer if t.performer != sheet.performer else "",
+                from_cue=True,
             )
             for t in cue_file.tracks
         ]

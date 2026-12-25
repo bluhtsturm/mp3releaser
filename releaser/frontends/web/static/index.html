@@ -254,12 +254,16 @@ const ICONS = { release: "♪", directory: "▸", audio: "·", companion: "≡",
                 cover: "▣", cue: "≡", other: "·" };
 let current = null;
 let pendingPlan = null;
-let pendingUndo = null;                // der Eintrag, den der Dialog zeigt
+let pendingId = null;                  // was der Dialog zeigt: der Plan oder
+                                       // der Eintrag im Undo-Protokoll
 
 async function call(url, body) {
   const options = { method: body === undefined ? "GET" : "POST",
                     headers: { "Content-Type": "application/json" } };
   if (body !== undefined) options.body = JSON.stringify(body);
+  // Welchem Release dieser Klick gilt. Ein zweites Fenster kann inzwischen
+  // ein anderes geladen haben - der Dienst fasst dann nichts an.
+  if (current && current.loaded) options.headers["X-Release"] = current.release_id;
   const response = await fetch(url, options);
   if (!response.ok) {
     const detail = await response.json().catch(() => ({ detail: response.statusText }));
@@ -713,8 +717,11 @@ function showInfo(title, text) {
   close.focus();
 }
 
-function showConfirm(title, text, kind, allowed = true) {
+function showConfirm(title, text, kind, id, allowed = true) {
   pendingPlan = kind;
+  // Ausgeführt wird, was hier steht - auch wenn ein anderer Tab inzwischen
+  // schneller war. Der Dienst vergleicht und lehnt sonst ab.
+  pendingId = id;
   document.getElementById("planTitle").textContent = title;
   document.getElementById("planText").textContent = text;
   const apply = document.getElementById("planApply");
@@ -735,7 +742,7 @@ function showPlan(payload, kind) {
   // showConfirm blendet "Ausführen" wieder ein - nach einer Meldung ließ
   // sich sonst kein Plan mehr ausführen.
   showConfirm(kind === "tags" ? "Tags schreiben" : "Umbenennen",
-              plan.text, kind, plan.safe);
+              plan.text, kind, plan.id, plan.safe);
 }
 
 // Direkt zur obersten Ebene - auch aus einem Ordner, den es nicht mehr gibt
@@ -810,10 +817,7 @@ document.getElementById("undo").onclick = async () => {
     `${last.when}  ${last.release}  (${last.count} ${last.label || "Einträge"})`
       + (last.detail ? "\n\n" + last.detail : "")
       + (data.note ? "\n\n" + data.note : ""),
-    "undo");
-  // Zurückgenommen wird, was hier steht - auch wenn ein anderer Tab
-  // inzwischen schneller war
-  pendingUndo = last.id;
+    "undo", last.id);
 };
 
 document.getElementById("template").onchange = event => {
@@ -825,7 +829,8 @@ document.getElementById("planApply").onclick = () => {
   document.getElementById("plan").close();
   if (!pendingPlan) return;
   const url = pendingPlan === "undo" ? "/api/undo" : "/api/apply/" + pendingPlan;
-  call(url, pendingPlan === "undo" ? { entry: pendingUndo } : {}).then(render);
+  call(url, pendingPlan === "undo" ? { entry: pendingId }
+                                   : { plan: pendingId }).then(render);
 };
 
 async function start() {

@@ -7,8 +7,9 @@ was noch zu tun ist.
 **Ueber Dateisystemgrenzen.** Im Container sind Eingang und Ausgang meist
 zwei Volumes - fuer den Kernel zwei Dateisysteme, und ``rename`` scheitert
 dort mit ``EXDEV``. Dann wird kopiert und erst *nach* vollstaendiger Kopie das
-Original geloescht. Scheitert die Kopie, wird der angefangene Rest im Ziel
-entfernt; das Original bleibt, wie es war.
+Original geloescht. Die Kopie entsteht in einem eigenen Zwischenordner im Ziel
+und bekommt ihren Namen erst, wenn sie fertig ist. Scheitert sie, verschwindet
+der Zwischenordner; das Original bleibt, wie es war.
 
 **Rueckgaengig.** Das Verschieben landet im selben Protokoll wie Umbenennen
 und Taggen (:mod:`releaser.undo`), als eigener Eintrag - die Ruecknahme holt
@@ -19,11 +20,14 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from .model import Release
+from .naming import TEMPORARY
 
 
 def move_path(src: Path, dst: Path) -> None:
@@ -33,7 +37,7 @@ def move_path(src: Path, dst: Path) -> None:
     nur noch einmal als letzte Sicherung, damit nie etwas ueberschrieben wird.
     """
     src, dst = Path(src), Path(dst)
-    if dst.exists():
+    if os.path.lexists(dst):
         raise FileExistsError(errno.EEXIST, "Ziel existiert bereits", str(dst))
     try:
         src.rename(dst)
@@ -41,23 +45,72 @@ def move_path(src: Path, dst: Path) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+    # Eine halbe Kopie ist schlimmer als keine: sie blockierte den naechsten
+    # Versuch und saehe aus wie ein fertiges Release. Aufgeraeumt wird aber nur
+    # der eigene Zwischenordner - frueher war es der Zielname selbst, und hatte
+    # inzwischen ein zweiter Lauf dort sein Release abgelegt, war dessen Ordner
+    # weg.
+    workshop = dst.parent / f"{TEMPORARY}{uuid4().hex[:8]}"
+    workshop.mkdir()
     try:
+        copy = workshop / dst.name
         if src.is_dir():
-            shutil.copytree(src, dst, symlinks=True)
+            shutil.copytree(src, copy, symlinks=True)
         else:
-            shutil.copy2(src, dst)
-    except BaseException:
-        # Eine halbe Kopie ist schlimmer als keine: sie blockierte den
-        # naechsten Versuch und saehe aus wie ein fertiges Release.
-        if dst.is_dir() and not dst.is_symlink():
-            shutil.rmtree(dst, ignore_errors=True)
-        elif dst.exists() or dst.is_symlink():
-            dst.unlink(missing_ok=True)
-        raise
-    if src.is_dir() and not src.is_symlink():
-        shutil.rmtree(src)
+            shutil.copy2(src, copy)
+        _publish(copy, dst)
+    except shutil.Error as exc:
+        raise OSError(_reason(exc)) from exc
+    finally:
+        shutil.rmtree(workshop, ignore_errors=True)
+    try:
+        if src.is_dir() and not src.is_symlink():
+            shutil.rmtree(src)
+        else:
+            src.unlink()
+    except OSError as exc:
+        raise OSError(f"Die Kopie liegt vollständig unter {dst}, das Original "
+                      f"ließ sich aber nicht ganz löschen: {exc}") from exc
+
+
+def _reason(error: shutil.Error) -> str:
+    """``copytree`` sammelt je Datei ein Tripel (Quelle, Ziel, Grund).
+
+    Als Text ist das eine Python-Liste ueber mehrere Zeilen, mit den Namen
+    des Zwischenordners darin. Zu sagen ist: was, und bei welcher Datei.
+    """
+    failures = error.args[0]
+    source, _target, why = failures[0]
+    found = re.match(r"\[Errno \d+\] ([^:]+)", str(why))
+    more = len(failures) - 1
+    return (f"{found.group(1) if found else why}: {source}"
+            + (f" (und {more} weitere)" if more else ""))
+
+
+def _publish(copy: Path, dst: Path) -> None:
+    """Gibt der fertigen Kopie ihren Namen - nur, wenn er noch frei ist.
+
+    Nachsehen und dann umbenennen liesse eine Luecke, und ``rename`` ersetzt
+    Dateien ohne Rueckfrage. ``mkdir`` und ``O_EXCL`` belegen den Namen
+    dagegen in einem Schritt oder scheitern; der leere Platzhalter ist unser
+    eigener und darf ersetzt werden.
+    """
+    folder = copy.is_dir() and not copy.is_symlink()
+    if folder:
+        dst.mkdir()
     else:
-        src.unlink()
+        os.close(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    try:
+        os.replace(copy, dst)
+    except OSError:
+        # Manche Netzlaufwerke ersetzen keinen Ordner, auch keinen leeren
+        if folder:
+            dst.rmdir()                 # scheitert, wenn etwas darin liegt
+        else:
+            dst.unlink()
+        if not folder or os.path.lexists(dst):
+            raise
+        os.rename(copy, dst)
 
 
 def writable_dir(path: Path) -> bool:

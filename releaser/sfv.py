@@ -41,6 +41,8 @@ class SfvEntry:
 class SfvFile:
     entries: list[SfvEntry] = field(default_factory=list)
     comments: list[str] = field(default_factory=list)
+    #: (Zeilennummer, Inhalt) von Zeilen, die weder Eintrag noch Kommentar sind
+    unreadable: list[tuple[int, str]] = field(default_factory=list)
     #: aus den audio-crc-Kommentarzeilen gelesen
     audio_crcs: dict[str, int] = field(default_factory=dict)
 
@@ -63,10 +65,23 @@ class VerifyResult:
     missing: list[str] = field(default_factory=list)
     #: Dateien, deren Datei-CRC abweicht, deren Audio-CRC aber passt
     retagged: list[str] = field(default_factory=list)
+    #: (Zeilennummer, Inhalt) von Zeilen, die sich nicht lesen ließen
+    unreadable: list[tuple[int, str]] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        """Steht keine einzige Prüfsumme im SFV?"""
+        return not (self.ok or self.retagged or self.failed or self.missing)
 
     @property
     def success(self) -> bool:
-        return not self.failed and not self.missing
+        """Ist jede Datei geprüft und in Ordnung?
+
+        Ein leeres oder abgeschnittenes SFV besteht nicht: Es sagt über die
+        Dateien nichts aus, galt früher aber mit "0 ok" als bestanden.
+        """
+        return not (self.failed or self.missing or self.unreadable
+                    or self.empty)
 
 
 def build_sfv(
@@ -89,7 +104,8 @@ def build_sfv(
 
 def parse_sfv(text: str) -> SfvFile:
     sfv = SfvFile()
-    for raw in text.replace("\r\n", "\n").split("\n"):
+    for number, raw in enumerate(text.replace("\r\n", "\n").split("\n"),
+                                 start=1):
         line = raw.strip()
         if not line:
             continue
@@ -105,6 +121,8 @@ def parse_sfv(text: str) -> SfvFile:
         if m:
             sfv.entries.append(SfvEntry(filename=m.group("name").strip(),
                                         crc=int(m.group("crc"), 16)))
+        else:
+            sfv.unreadable.append((number, line))
     return sfv
 
 
@@ -154,8 +172,8 @@ def verify_sfv(path: str | Path, directory: Optional[Path] = None) -> VerifyResu
     """
     sfv_path = Path(path)
     base = Path(directory) if directory else sfv_path.parent
-    result = VerifyResult()
     parsed = read_sfv(sfv_path)
+    result = VerifyResult(unreadable=parsed.unreadable)
     reference = parsed.audio_crcs
 
     for entry in parsed.entries:

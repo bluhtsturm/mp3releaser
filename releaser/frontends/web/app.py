@@ -41,7 +41,8 @@ try:
     # gegen die Modulebene auf. Lokale Importe waeren dort unsichtbar - die
     # Endpunkte wuerden dann Query-Parameter statt Response und Cookie sehen.
     import anyio                       # kommt mit FastAPI (Starlette)
-    from fastapi import Body, Cookie, FastAPI, HTTPException, Response
+    from fastapi import (Body, Cookie, FastAPI, Header, HTTPException,
+                         Response)
     from fastapi.responses import FileResponse, JSONResponse
     from starlette.requests import cookie_parser
 
@@ -503,6 +504,8 @@ def state_json(state: AppState) -> dict:
     preview = state.preview_names()
     return {
         "loaded": state.release is not None,
+        #: schickt die Seite mit jedem Klick zurueck - siehe foreign()
+        "release_id": state.release_id,
         "names": {
             "dir_pattern": state.naming.dir_pattern,
             "file_pattern": state.naming.file_pattern,
@@ -598,6 +601,20 @@ def create_app(source: Optional[MountedSource] = None,
         response.set_cookie(COOKIE, key, httponly=True, samesite="strict")
         state.undo_owner = _OWNER.get()
         return state
+
+    def foreign(state: AppState, shown: Optional[str]) -> bool:
+        """Galt der Klick einem Release, das gar nicht mehr geladen ist?
+
+        Zwei Fenster nebeneinander teilen sich die Sitzung. "Release
+        erstellen" im ersten haette sonst das Release des zweiten getroffen,
+        und eine Eingabe waere in dessen Feldern gelandet.
+        """
+        if shown is None or shown == state.release_id:
+            return False
+        state.say("Nichts geändert: In einem anderen Fenster wurde inzwischen "
+                  "etwas anderes geladen. Die Anzeige ist jetzt auf dem "
+                  "aktuellen Stand.", Level.ERROR)
+        return True
 
     def answer(response: Response, state: AppState) -> Answer:
         payload = state_json(state)
@@ -821,10 +838,12 @@ def create_app(source: Optional[MountedSource] = None,
     @app.post("/api/filename")
     def set_filename(response: Response, index: int = Body(...),
                      value: str = Body(""),
+                     x_release: Optional[str] = Header(default=None),
                      releaser_session: Optional[str] = Cookie(default=None)):
         """Dateiname von Hand - leerer Wert heisst: wieder aus dem Muster."""
         state = session(response, releaser_session)
-        state.set_file_name(index, value)
+        if not foreign(state, x_release):
+            state.set_file_name(index, value)
         return answer(response, state)
 
     # ----------------------------------------------------------------- Felder
@@ -832,21 +851,27 @@ def create_app(source: Optional[MountedSource] = None,
     @app.post("/api/field")
     def set_field(response: Response, name: str = Body(...),
                   value: str = Body(""),
+                  x_release: Optional[str] = Header(default=None),
                   releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        state.set_field(name, value)
+        if not foreign(state, x_release):
+            state.set_field(name, value)
         return answer(response, state)
 
     # ------------------------------------------------------------------ Pläne
 
     @app.post("/api/plan/tags")
     def plan_tags_(response: Response,
+                   x_release: Optional[str] = Header(default=None),
                    releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        plan = state.preview_tags()
+        plan = (None if foreign(state, x_release)
+                else state.preview_tags())
         payload = state_json(state)
         payload["plan"] = {
             "kind": "tags",
+            #: kommt beim Ausfuehren zurueck - siehe AppState.plan_id
+            "id": state.plan_id(plan) if plan else "",
             "changes": len(plan.changes) if plan else 0,
             "safe": True,
             "text": format_tag_plan(plan, state.root) if plan else "",
@@ -856,12 +881,15 @@ def create_app(source: Optional[MountedSource] = None,
 
     @app.post("/api/plan/rename")
     def plan_rename_(response: Response,
+                     x_release: Optional[str] = Header(default=None),
                      releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        plan = state.preview_rename()
+        plan = (None if foreign(state, x_release)
+                else state.preview_rename())
         payload = state_json(state)
         payload["plan"] = {
             "kind": "rename",
+            "id": state.plan_id(plan) if plan else "",
             "changes": len(plan.changes) if plan else 0,
             "safe": bool(plan and plan.is_safe),
             "text": (format_rename_plan(plan, state.root)
@@ -872,23 +900,27 @@ def create_app(source: Optional[MountedSource] = None,
 
     @app.post("/api/apply/tags")
     def apply_tags_(response: Response,
+                    plan: Optional[str] = Body(None, embed=True),
                     releaser_session: Optional[str] = Cookie(default=None)):
+        """``plan`` ist die Kennung des Plans, der im Dialog stand."""
         state = session(response, releaser_session)
-        state.apply_tags()
+        state.apply_tags(expected=plan)
         return answer(response, state)
 
     @app.post("/api/apply/rename")
     def apply_rename_(response: Response,
+                      plan: Optional[str] = Body(None, embed=True),
                       releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        state.apply_rename()
+        state.apply_rename(expected=plan)
         return answer(response, state)
 
     @app.post("/api/build")
     def build(response: Response,
+              x_release: Optional[str] = Header(default=None),
               releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        created = state.build()
+        created = [] if foreign(state, x_release) else state.build()
         payload = state_json(state)
         payload["created"] = [p.name for p in created]
         state.clear_messages()
@@ -896,10 +928,11 @@ def create_app(source: Optional[MountedSource] = None,
 
     @app.post("/api/produce")
     def produce(response: Response,
+                x_release: Optional[str] = Header(default=None),
                 releaser_session: Optional[str] = Cookie(default=None)):
         """Das fertige Release in einem Schritt - siehe AppState.produce."""
         state = session(response, releaser_session)
-        done = state.produce()
+        done = None if foreign(state, x_release) else state.produce()
         payload = state_json(state)
         payload["done"] = done
         if done is not None:

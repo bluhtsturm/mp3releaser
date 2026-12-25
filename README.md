@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1090 Tests
+python3 -m pytest tests -q          # 1187 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -71,6 +71,7 @@ releaser/
   playlist.py     M3U je CD plus Super-M3U
   naming.py       Namensmuster, Regelkette, Umbenennungsplan
   tagwriter.py    Tags schreiben, ebenfalls als Plan
+  tagstate.py     Tags sichern und zuruecklegen, wie sie in der Datei stehen
   companions.py   .nfo/.sfv/.m3u und Cover finden, aufräumen
   cue.py          CUE-Sheets lesen
   genres.py       ID3v1-Genreliste und Zuordnung
@@ -180,7 +181,7 @@ statt den ganzen Scan abzubrechen (`--strict` bricht bewusst ab).
 | FLAC | mutagen (`FLAC`, Vorbis) | Kompressionsrate für `#FlacC` aus STREAMINFO gegen Dateigröße, Encoder aus dem Vendor-String (`FLAC 1.4.3`) |
 | Ogg Vorbis | mutagen | Tag-Abbildung mit FLAC geteilt |
 | Opus | mutagen | Bitrate aus Dateigröße geschätzt (meldet keine) |
-| Musepack | mutagen | APEv2-Tags — **ungetestet**, ffmpeg kann MPC nicht erzeugen |
+| Musepack | mutagen | APEv2-Tags — nur an einem nachgebauten Dateikopf getestet, ffmpeg kann MPC nicht erzeugen |
 | AAC (`.m4a`) | mutagen | Profil aus der Codec-Kennung, VBR aus `stsz` |
 | ALAC (`.m4a`) | mutagen | verlustfrei, daher nie VBR |
 | EAC3 (`.ec3`) | eigener Bitstream-Parser | kein Tag-Container — siehe unten |
@@ -269,6 +270,12 @@ Fremde Prüfprogramme überlesen Kommentarzeilen, `verify` nutzt sie:
 
 Ohne mitnotierten Audio-CRC ist diese Unterscheidung nicht möglich — dann gilt
 jede Abweichung als Fehler. Das ist bewusst so: raten wäre schlimmer.
+
+**Bestanden ist nur, was geprüft wurde.** Ein leeres SFV oder eines mit einer
+abgeschnittenen Zeile besteht seit 0.28.8 nicht mehr; `verify` nennt die Zeile.
+Vorher endete es mit „0 ok“ und Erfolg. Bei fragmentierten `.m4a` (ein
+Datenblock je Abschnitt) zählen alle Blöcke zum Audio-CRC — vorher nur der
+erste, und eine dahinter beschädigte Datei galt als „nur umgetaggt“.
 
 **Ein SFV je Verzeichnis.** Bei Mehr-CD-Releases entsteht damit automatisch
 eines pro CD, mit nackten Dateinamen. Prüfprogramme erwarten das SFV neben den
@@ -398,6 +405,10 @@ Ausgangsnamen zurück.
 ausgeführten zurückgenommen. Ohne das bliebe ein halb umbenanntes Release
 liegen, inklusive temporärer Namen, die den nächsten Versuch blockieren.
 Die temporären Namen tragen ein Zufallstoken, damit eine Altlast nicht stört.
+Seit 0.28.8 läuft auch der Rückweg über temporäre Namen, beim Rollback wie bei
+`undo`: Hatten zwei Dateien ihre Namen getauscht, überschrieb das direkte
+Zurückbenennen eine davon. Hin und zurück gehen jetzt durch dieselbe Funktion
+(`rename_stages`).
 
 **Die „intro"-Regel.** Das Original stellte Dateien namens `intro` den Artist
 voran, um Namensdopplungen zu vermeiden. Enthält das Muster ohnehin schon
@@ -428,6 +439,18 @@ das erledigt der jeweilige Writer.
 
 „Vorhandene Tags entfernen" (`--strip-tags`) entfernt sie restlos — ID3v2,
 ID3v1, APEv2 und Lyrics3v2 —, auch bei Dateien, die gar keinen Tag hatten.
+Die Vorschau nennt unter „übrige“, was dabei außer den Zielfeldern verschwindet.
+
+**Auch die Zusatztags stehen im Plan** (`ID3v1`, `APEv2`, `Lyrics3`): ob einer
+neu entsteht, angeglichen wird oder verschwindet. Bis 0.28.7 zeigte die Vorschau
+nur Felder. Stimmten die schon, übersprang „Release erstellen“ einen gewünschten
+APEv2-Block, und `tag --apply` legte ihn an, ohne dass `undo` davon wusste.
+Geschrieben werden jetzt genau die Dateien, für die der Plan etwas nennt.
+
+**Ersatzfelder.** Manche Programme schreiben `totaltracks` statt `tracktotal`;
+beide gehören zum selben Feld und werden zusammen ersetzt. `DESCRIPTION` dagegen
+ist eine eigene Angabe: Fehlt `COMMENT`, zeigt der Scanner sie an, das
+Tag-Schreiben lässt sie aber stehen.
 
 ### Wiederholbarkeit
 
@@ -640,6 +663,11 @@ darin. Ein `FILE` mit Windows-Pfad (`C:\Rips\mix.flac`) wird erkannt.
 Seit 0.27.4 liefert `REM DATE` das Jahr, wenn das Image keines trägt – sonst
 fehlte es im Verzeichnisnamen und in der `.nfo`.
 
+Seit 0.28.8 gilt das auch für ein CUE mit einem **einzigen** Track. Vorher
+erkannte das Programm ein Image daran, dass mehrere Tracks auf dieselbe Datei
+zeigen. Gefunden wird jetzt auch `Mix.CUE`, und ein CUE ohne Tracks wird
+gemeldet und übergangen, statt die Datei aus dem Release zu nehmen.
+
 ## Sampler und Split-Releases
 
 Bei einem Sampler (VA) oder einem Split stehen die Artists je Track für
@@ -722,6 +750,11 @@ Diese Reihenfolge herzustellen war der knifflige Teil: mutagen hängt ID3v1
 immer ganz hinten an, also müssen die Altformate vorher geschrieben und
 ID3v1 zuletzt angehängt werden. Im ersten Anlauf stand ID3v1 zwischen
 Lyrics3 und APEv2 — mein eigener Leser fand den Block dann nicht mehr.
+
+Ein vorhandener Block behält, was das Tag-Schreiben nicht betrifft: den
+Liedtext, die Kennungen, Felder unbekannter Programme. Bis 0.28.7 wurde er durch
+einen neuen ersetzt. Ist er beschädigt, bleibt er, wie er ist, und der Plan sagt
+es.
 
 ## Drei Auslieferungsformen
 
@@ -1308,12 +1341,34 @@ Schreiben muss, kann ihn niemand mehr umgehen. Ein einzelner beschädigter
 Eintrag im Protokoll wird übergangen, statt das ganze Protokoll unlesbar zu
 machen.
 
+**Zurück kommt, was in der Datei stand** – nicht, was die Vorschau davon zeigt.
+Bis 0.28.7 war das dasselbe, und aus `2020-03-14` wurde nach dem Zurücknehmen
+`2020`, aus zwei Artists einer. `tagstate.py` sichert die betroffenen Felder
+jetzt im Original, bei MP3 je Tag-Block. Eine Ausnahme: Cover und andere Angaben
+über 64 KB, die `--strip-tags` entfernt, wären zu groß für das Protokoll; die
+Vorschau warnt davor.
+
+**Eine andere Aufnahme bekommt die alten Tags nicht.** Zu jeder Datei hält das
+Protokoll fest, woran ihre Audiodaten zu erkennen sind (Länge und Prüfsumme von
+Anfang, Mitte und Ende). Liegt unter dem Pfad inzwischen etwas anderes,
+verweigert `undo`, und `--force` überspringt die Datei. Neu getaggt haben darf
+man sie.
+
 Die Rücknahme läuft in umgekehrter Reihenfolge: erst das Wurzelverzeichnis,
 dann die CD-Ordner, zuletzt die Dateien. Das ist auch der Grund für einen
 Fallstrick, über den ich zuerst gestolpert bin: Der protokollierte Pfad einer
 Datei zeigt auf den *alten* Ordnernamen. Die Vorabprüfung muss deshalb
 nachrechnen, wo die Datei heute liegt — naiv geprüft wäre jede Datei „nicht
-mehr vorhanden".
+mehr vorhanden". Ist einer der alten Namen inzwischen vergeben, geschieht
+nichts, auch nicht mit `--force`. Und scheitert ein Schritt, liegt danach alles
+wieder da wie vor dem Versuch.
+
+**Einträge aus älteren Fassungen** funktionieren weiter, mit drei Grenzen, die
+sich nachträglich nicht beheben lassen: Tags kommen so zurück, wie die Vorschau
+sie zeigte. Eine ausgetauschte Aufnahme fällt nicht auf. Und wer auf der
+Kommandozeile einen relativen Pfad angegeben hatte (`releaser rename album`),
+dessen Eintrag sagt nicht, in welchem Ordner das war – den nimmt nur noch
+`--force` zurück, aus eben diesem Ordner.
 
 **Das Verschieben in den Ausgabeordner** steht ebenfalls im Protokoll, als
 eigener Eintrag („1 Verschiebung(en) in den Ausgabeordner“). Die Rücknahme
@@ -1554,7 +1609,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1090 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1187 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -2066,11 +2121,17 @@ gegen den alten Stand fehlschlägt:
   Containers kannte `↶` die früheren Läufe nicht mehr. 0.28.7 erkennt den
   Browser wieder und hebt das Protokoll im Volume auf (siehe
   [Rückgängig machen](#rückgängig-machen)).
+* **Externe Durchsicht von 0.28.7** – 27 Funde, jeder nachgestellt, alle echt,
+  alle in 0.28.8 behoben. Die Liste steht in `CHANGE.md`. Die schwersten:
+  Ein Namenstausch, der abbrach oder zurückgenommen wurde, kostete eine Datei.
+  Beim Verschieben zwischen zwei Laufwerken konnte ein gescheiterter Lauf den
+  Ordner eines anderen löschen. Und von zwei Fenstern derselben Sitzung
+  bestätigte das eine, was das andere geplant hatte.
 
 ### Was offen ist
 
-* **Musepack** wird gelesen und geschrieben, ist aber ungetestet — ffmpeg
-  kann kein MPC erzeugen.
+* **Musepack** wird gelesen und geschrieben, ist aber nur an einem
+  nachgebauten Dateikopf getestet — ffmpeg kann kein MPC erzeugen.
 * **Atmos (JOC)** ist nur gegen synthetische Syncframes geprüft; ffmpegs
   EC-3-Encoder erzeugt kein JOC.
 * **Drei Annahmen zur SKL-Engine** (siehe „Getroffene Annahmen") sind gegen

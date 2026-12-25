@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from hashlib import sha256
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -35,6 +36,13 @@ from .tagwriter import TagPlan, TagProfile
 #: Rueckgabe von AppState._existing_ancestor: der Pfad fehlt nicht, er ist
 #: unzulaessig oder unlesbar
 _NOT_MISSING = object()
+
+
+def _token(parts: list[str]) -> str:
+    """Kurze Kennung eines Inhalts. Dateinamen koennen Bytes enthalten, die
+    kein UTF-8 sind - die Kennung ist immer reines ASCII."""
+    digest = sha256("\n".join(parts).encode("utf-8", "surrogateescape"))
+    return digest.hexdigest()[:16]
 
 
 class Level(Enum):
@@ -925,11 +933,7 @@ class AppState:
         # eine Datei und zaehlen nur einmal.
         seen: set[tuple[str, str]] = set()
         sources: set[str] = set()
-        from collections import Counter
-
-        shared = {path for path, count in Counter(
-            t.path for t in self.release.tracks if t.path).items()
-            if count > 1}
+        images = self.release.images
         for disc in self.release.discs:
             for track in disc.tracks:
                 if track.path and track.path in sources:
@@ -940,7 +944,7 @@ class AppState:
                 # Ein CUE-Image behaelt seinen Namen - wie im echten Plan
                 # (naming.plan_rename), sonst zeigte die Vorschau etwas an,
                 # was nicht passiert.
-                locked = bool(path) and track.path in shared
+                locked = bool(path) and track.path in images
                 suffix = path.suffix if locked else (
                     path.suffix.lower() if path else "")
                 stem = (path.stem if locked else
@@ -1137,6 +1141,45 @@ class AppState:
 
     # ---------------------------------------------------------------- Pläne
 
+    @property
+    def release_id(self) -> str:
+        """Kennung des eingelesenen Releases - leer, wenn keins da ist.
+
+        Zwei Browserfenster teilen sich eine Sitzung. Lädt eins ein anderes
+        Release, zeigt das andere noch das alte; an der Kennung erkennt der
+        Dienst, dass sein nächster Klick dem alten galt.
+        """
+        if self.release is None:
+            return ""
+        return _token([str(self.current_path)])
+
+    @staticmethod
+    def plan_id(plan) -> str:
+        """Woran sich ein gezeigter Plan wiedererkennen lässt: sein Inhalt.
+
+        Kein laufender Zähler: Es kommt darauf an, dass genau das geschieht,
+        was im Dialog stand - nicht darauf, wer den Plan zuletzt berechnet hat.
+        """
+        if isinstance(plan, TagPlan):
+            return _token([f"{c.path}\0{c.field}\0{c.old}\0{c.new}"
+                           for c in plan.changes])
+        return _token([f"{op.src}\0{op.dst}" for op in plan.changes])
+
+    def _as_shown(self, plan, shown, expected: Optional[str]) -> bool:
+        """Ist ``plan`` noch der, dem der Dialog galt?
+
+        ``expected`` ist dessen Kennung; ohne sie gilt ``shown``, der zuletzt
+        berechnete. Früher wurde beim Bestätigen neu geplant und ausgeführt,
+        was dabei herauskam - hatte ein zweites Fenster inzwischen ein
+        anderes Release geladen, traf es dieses.
+        """
+        if self.plan_id(plan) == (expected or self.plan_id(shown)):
+            return True
+        self.say("Inzwischen hat sich etwas geändert - nichts ausgeführt. "
+                 "Bitte die Vorschau noch einmal öffnen.", Level.ERROR)
+        self._changed()
+        return False
+
     def preview_tags(self) -> Optional[TagPlan]:
         if self.release is None:
             return None
@@ -1148,15 +1191,22 @@ class AppState:
         self._changed()
         return self.tag_plan
 
-    def apply_tags(self) -> int:
-        """Schreibt die Tags. Rückgabe ist die Anzahl geschriebener Dateien."""
-        if self.release is None or self.tag_plan is None:
+    def apply_tags(self, expected: Optional[str] = None) -> int:
+        """Schreibt die Tags. Rückgabe ist die Anzahl geschriebener Dateien.
+
+        ``expected`` ist die Kennung des Plans, den der Bestätigungsdialog
+        gezeigt hat (:meth:`plan_id`). Weicht der heutige davon ab, geschieht
+        nichts.
+        """
+        if self.release is None or (self.tag_plan is None and not expected):
             return 0
         if self._refuse_if_readonly("Tags schreiben"):
             return 0
         from .tagwriter import apply_tags as write_plan
 
         plan = service.preview_tags(self.release, self.tags)
+        if not self._as_shown(plan, self.tag_plan, expected):
+            return 0
         try:
             written = write_plan(plan, self.tags)
         except Exception as exc:                # noqa: BLE001 - Anzeige statt Absturz
@@ -1189,14 +1239,20 @@ class AppState:
         self._changed()
         return self.rename_plan
 
-    def apply_rename(self) -> bool:
+    def apply_rename(self, expected: Optional[str] = None) -> bool:
+        """Benennt um. ``expected`` wie bei :meth:`apply_tags`."""
         if self.release is None or self.root is None:
             return False
         if self._refuse_if_readonly("Umbenennen"):
             return False
-        if self.rename_plan is None or not self.rename_plan.is_safe:
+        if not expected and (self.rename_plan is None
+                             or not self.rename_plan.is_safe):
             self.say("Kein ausführbarer Umbenennungsplan.", Level.ERROR)
             self._changed()
+            return False
+        now = service.preview_rename(self.release, self.root, self.naming)
+        # Eine inzwischen entstandene Kollision meldet perform_rename genauer
+        if now.is_safe and not self._as_shown(now, self.rename_plan, expected):
             return False
         try:
             plan, new_root = service.perform_rename(self.release, self.root,
@@ -1230,7 +1286,9 @@ class AppState:
         self._changed()
         return True
 
-    def build(self) -> list[Path]:
+    def build(self, template: Optional[Template] = None) -> list[Path]:
+        """Erzeugt die Begleitdateien. ``template`` ist die schon gelesene
+        Vorlage, wenn es sie gibt."""
         if self.release is None or self.root is None:
             return []
         if self._refuse_if_readonly("Dateien erzeugen"):
@@ -1241,7 +1299,8 @@ class AppState:
             self._changed()
             return []
         try:
-            outcome = service.build(self.release, self.root, options, self.naming)
+            outcome = service.build(self.release, self.root, options,
+                                    self.naming, template)
         except Exception as exc:                # noqa: BLE001 - Anzeige statt Absturz
             self._failed("Dateien erzeugen", exc)
             return []
@@ -1284,6 +1343,15 @@ class AppState:
             self.say("Für die .nfo wird eine Vorlage gebraucht - erst eine "
                      "Vorlage laden.", Level.ERROR)
             self._changed()
+            return None
+        try:
+            # Jetzt lesen, nicht erst nach Tags und Umbenennung: Ist sie weg
+            # oder kaputt, soll noch nichts geschehen sein
+            template = service.read_template(self.build_options)
+        except Exception as exc:                # noqa: BLE001 - Anzeige statt Absturz
+            self.say("Nichts geändert: Die Vorlage lässt sich nicht lesen.",
+                     Level.ERROR)
+            self._failed("Vorlage lesen", exc)
             return None
         rename_plan = service.preview_rename(self.release, self.root,
                                              self.naming)
@@ -1343,7 +1411,7 @@ class AppState:
         else:
             done.append("Namen: passten bereits")
 
-        created = self.build()
+        created = self.build(template)
         if self._error_count() > errors:
             return self._stopped(done, "beim Erzeugen der Dateien")
         done.append("Erzeugt: " + (", ".join(p.name for p in created)
