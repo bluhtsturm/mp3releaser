@@ -45,7 +45,7 @@ pip install pytest
 python3 -m pytest tests -q
 ```
 
-Erwartet: **1070 bestanden**. Tests, deren Werkzeug fehlt, werden übersprungen
+Erwartet: **1090 bestanden**. Tests, deren Werkzeug fehlt, werden übersprungen
 statt zu scheitern. Für den vollen Umfang:
 
 ```bash
@@ -108,7 +108,8 @@ Start (`docker compose restart releaser` nach einer Änderung). Was in der
 Weboberfläche mit „Als Standard“ gespeichert wird – Vorlage, Gruppe, Ordner,
 Muster, Schreibweisen, Ausgabeordner –, landet in einer eigenen Datei im
 Volume `settings` (`/settings/settings.toml`) und liegt über der
-`config.toml`.
+`config.toml`. Im selben Volume liegt das Undo-Protokoll: `↶` funktioniert
+damit auch nach Neustart und Neubau, im selben Browser wie vorher.
 
 Der **Ausgabeordner** (Reiter „Namen“, Vorschlag `ausgang`) nimmt das fertige
 Release auf: „Release erstellen“ schiebt es zum Schluss aus dem Eingang

@@ -710,3 +710,48 @@ def test_a_failed_write_keeps_the_old_journal(monkeypatch):
     monkeypatch.setattr(Path, "write_text", real_write)
     assert [e.release for e in undo.load()] == ["Vorher"]
     assert [p.name for p in undo.journal_path().parent.iterdir()] == ["undo.json"]
+
+
+# ----------------------------------------------------- Besitzer, Verschwundenes
+
+
+def test_the_owner_is_kept_in_the_journal(tmp_path):
+    entry = undo.record([(tmp_path / "a", tmp_path / "b")], "R")
+    assert undo.claim(entry, "ich") is True
+    assert undo.last().owner == "ich"
+    assert undo.Entry.from_dict({"release": "alt"}).owner == ""
+    undo.save([])
+    assert undo.claim(entry, "ich") is False
+
+
+def test_owner_is_a_fingerprint_of_the_token():
+    assert undo.owner_of("geheim") != "geheim"
+    assert undo.owner_of("geheim") == undo.owner_of("geheim")
+    assert undo.owner_of("geheim") != undo.owner_of("Geheim")
+
+
+def test_writable_without_a_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "gibt" / "es" / "nicht"))
+    assert undo.writable() is True
+    (tmp_path / "datei").write_text("x")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "datei"))
+    assert undo.writable() is False
+
+
+def test_still_there_follows_the_files_through_later_runs(tmp_path):
+    """Umbenannt, dann verschoben: Der Ordner aus der Umbenennung liegt heute
+    im Ausgabeordner. Unter dem alten Pfad liegt inzwischen ein anderes
+    Release - daran darf sich die Suche nicht stoeren."""
+    ein, aus = tmp_path / "ein", tmp_path / "aus"
+    (aus / "Fertig").mkdir(parents=True)
+    (aus / "Fertig" / "01.mp3").write_bytes(b"x")
+    undo.record_tags({ein / "Rel" / "1.mp3": {"title": "alt"}}, "Rel")
+    undo.record([(ein / "Rel" / "1.mp3", ein / "Rel" / "01.mp3"),
+                 (ein / "Rel", ein / "Fertig")], "Fertig")
+    undo.record_move(ein / "Fertig", aus / "Fertig", "Fertig")
+    assert len(undo.still_there(undo.load())) == 3
+
+    (ein / "Fertig").mkdir(parents=True)              # ein anderes Release
+    (ein / "Fertig" / "01.mp3").write_bytes(b"y")
+    (aus / "Fertig").rename(tmp_path / "woanders")
+    assert undo.still_there(undo.load()) == []

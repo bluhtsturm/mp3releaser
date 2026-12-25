@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1070 Tests
+python3 -m pytest tests -q          # 1090 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -985,7 +985,7 @@ laufende Sitzungen behalten ihren Stand. Die Werte liegen über denen der
 (`docker compose run --rm cli …`) liest dieselbe Datei.
 
 ```bash
-docker compose logs releaser | grep -E "Konfiguration|Einstellungen"
+docker compose logs releaser | grep -E "Konfiguration|Einstellungen|Undo"
 docker compose run --rm -T cli config                  # beide Dateien, zusammengeführt
 docker compose exec releaser cat /settings/settings.toml
 docker compose exec releaser rm /settings/settings.toml  # zurücksetzen
@@ -995,7 +995,8 @@ Die Einstellungsdatei liegt in einem **benannten Volume**, nicht in einem
 Ordner neben der Compose-Datei: Ein solches Volume übernimmt beim ersten
 Einhängen Besitzer und Rechte des Ordners aus dem Image – der Dienst läuft
 nicht als root und darf dort schreiben. `docker compose down -v` löscht das
-Volume und damit die Einstellungen.
+Volume und damit die Einstellungen – und das Undo-Protokoll, das seit 0.28.7
+daneben liegt (siehe [Rückgängig machen](#rückgängig-machen)).
 
 Die `config.toml` hängt die Compose-Datei nur lesend unter `/config` ein, das
 Image setzt `XDG_CONFIG_HOME=/config`. Ohne sie gelten die Voreinstellungen.
@@ -1339,6 +1340,28 @@ der Eingang aus wie vorher. Zwei Vorsichtsregeln:
 Der Bestätigungsdialog (Web, Desktop, `releaser undo`) listet die Dateien
 vorher auf, mit „(verändert – bleibt)“, wo es zutrifft.
 
+**Im Container** überdauert `↶` seit 0.28.7 auch eine lange Pause, einen
+Neustart und einen Neubau. Vorher galt es nur für die laufende Sitzung, und
+die endet nach einer Stunde Pause. Zwei Dinge gehören dazu:
+
+* **Das Protokoll liegt im Volume `settings`** (`/settings/mp3releaser/undo.json`),
+  nicht mehr im Container selbst.
+* **Der Dienst erkennt den Browser wieder**, an einer Zufallszahl in einem
+  Cookie (`releaser_browser`, ein Jahr, jeder Aufruf der Seite verlängert). Im
+  Protokoll steht nur ihr Fingerabdruck. So bleibt es dabei, dass niemand
+  sieht oder zurücknimmt, was ein anderer getan hat.
+
+Ein anderer Browser, ein anderes Gerät oder eine andere Adresse derselben
+Seite (`localhost` statt `127.0.0.1`) gilt als jemand anderes. Für diese Fälle
+bleibt die Kommandozeile, die alles sieht:
+`docker compose exec releaser python -m releaser undo --list`.
+
+**Was nicht mehr da ist, wird übergangen.** Fertige Releases bleiben selten im
+Ausgabeordner. Das neueste, das schon weg war, stand vorher allen älteren im
+Weg. `↶` (Web und Desktop) nimmt jetzt das neueste, das noch da ist, und nennt
+im Dialog, was es übergangen hat. Aufgehoben werden die letzten 200 Schritte,
+das sind rund 50 fertige Releases.
+
 **Wo man danach steht.** Bis 0.28.1 sprang die Auswahl nach jeder Rücknahme
 einer Umbenennung oder Verschiebung zur Wurzel — der alte Pfad zeigte ja ins
 Leere. Wer ein fertiges Release aus dem Ausgabeordner zurückholte, musste sich
@@ -1531,7 +1554,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1070 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1090 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -1783,7 +1806,8 @@ Plan, der nichts protokolliert.
   Jetzt merkt sich jede Sitzung, welche Einträge sie selbst angelegt hat, und
   im Dienst darf sie nur diese sehen und zurücknehmen. Am eigenen Rechner
   bleibt es beim gemeinsamen Protokoll: Dort soll man auch zurücknehmen
-  können, was die Kommandozeile getan hat.
+  können, was die Kommandozeile getan hat. Seit 0.28.7 gilt als eigen auch,
+  was derselbe Browser in einer früheren Sitzung getan hat.
 
   Für die Präsentation ist das ein handfester Fall: Dieselbe Funktion ist am
   eigenen Rechner harmlos und im geteilten Dienst ein Übergriff. Der
@@ -2037,6 +2061,11 @@ gegen den alten Stand fehlschlägt:
   Gefunden: Beim Wechsel zurück auf „Felder“ sprang die Liste ans Ende. Seit
   0.28.6 öffnet sich jeder Reiter so, wie er verlassen wurde – gleiche Stelle,
   Cursor im selben Feld.
+* **Container mit 0.28.6 durchgespielt**: acht Releases in allen Formaten in den
+  Ausgabeordner und zurück, in Ordnung. Gefunden: Nach einem Neustart des
+  Containers kannte `↶` die früheren Läufe nicht mehr. 0.28.7 erkennt den
+  Browser wieder und hebt das Protokoll im Volume auf (siehe
+  [Rückgängig machen](#rückgängig-machen)).
 
 ### Was offen ist
 

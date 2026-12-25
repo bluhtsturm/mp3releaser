@@ -480,6 +480,13 @@ def cmd_web(args: argparse.Namespace) -> int:
         print(f"Einstellungen: {settings}"
               + ("" if settings.is_file() else " - noch nicht gespeichert"),
               file=sys.stderr)
+    from ..undo import journal_path, writable
+
+    # Ohne schreibbares Protokoll kann ↶ nichts zuruecknehmen - etwa, wenn
+    # statt des Volumes ein Ordner eingehaengt ist, der root gehoert
+    print(f"Undo-Protokoll: {journal_path()}"
+          + ("" if writable() else " - nicht beschreibbar, ↶ kann nichts "
+             "zurücknehmen"), file=sys.stderr)
     templates = args.templates or os.environ.get("RELEASER_TEMPLATES") or None
     return run(host=args.host, port=args.port, source=source,
                naming=_profile_from_args(args),

@@ -1154,11 +1154,12 @@ def test_session_scope_only_offers_own_entries(release_dir):
 
 
 @needs_ffmpeg
-def test_global_scope_offers_everything(release_dir):
+def test_global_scope_offers_everything(release_dir, tmp_path):
     """Am eigenen Rechner darf man auch zurücknehmen, was die CLI getan hat."""
     from releaser import undo
 
-    undo.record([(Path("/a"), Path("/b"))], "Von der Kommandozeile")
+    (tmp_path / "b").write_text("x")
+    undo.record([(tmp_path / "a", tmp_path / "b")], "Von der Kommandozeile")
     state = state_for(release_dir)
     assert state.undo_scope == "global"
     assert state.undo_candidate().release == "Von der Kommandozeile"
@@ -1748,3 +1749,71 @@ def test_a_superscript_digit_is_refused_as_a_year(release_dir):
     state.load("eingang/Artist-Album-2026-GRP")
     assert state.set_field("year", "²") is False
     assert state.release.year == 2026
+
+
+# --------------------------------------- Rückgängig über die Sitzung hinaus
+
+
+def _moved(tmp_path, name: str, owner: str = "ich"):
+    """Ein Release, das im Ausgabeordner liegt - samt Protokoll."""
+    from releaser import undo
+
+    target = tmp_path / "aus" / name
+    target.mkdir(parents=True)
+    entry = undo.record_move(tmp_path / "ein" / name, target, name)
+    undo.claim(entry, owner)
+    return target, entry
+
+
+def test_a_new_session_of_the_same_owner_sees_earlier_runs(tmp_path):
+    _moved(tmp_path, "Meins")
+    _moved(tmp_path, "Fremd", owner="jemand anders")
+    state = AppState(undo_scope="session", undo_owner="ich")
+    assert [e.release for e in state.undo_entries()] == ["Meins"]
+    assert AppState(undo_scope="session").undo_entries() == []
+    assert state.undo_last()
+    assert (tmp_path / "ein" / "Meins").is_dir()
+
+
+def test_releases_that_are_gone_do_not_block_the_older_ones(tmp_path):
+    """Fertige Releases wandern weiter. Das neueste, das schon weg war, stand
+    allen aelteren im Weg: "nicht mehr vorhanden", bei jedem Klick."""
+    _moved(tmp_path, "Alt")
+    gone, _entry = _moved(tmp_path, "Weg")
+    gone.rename(tmp_path / "woanders")
+
+    state = AppState(undo_scope="session", undo_owner="ich")
+    assert state.undo_candidate().release == "Alt"
+    assert state.undo_note() == ("Übergangen, weil nicht mehr an seinem Platz: "
+                                 "Weg")
+    assert state.undo_last()
+    assert state.undo_candidate() is None
+    assert state.nothing_to_undo().startswith("Nichts rückgängig zu machen. "
+                                              "Übergangen")
+
+
+def test_only_what_the_dialog_showed_is_undone(tmp_path):
+    """Zwei Fenster: Das eine zeigt noch A, das andere hat A schon
+    zurueckgenommen - dann traefe die Bestaetigung B."""
+    _moved(tmp_path, "B")
+    _moved(tmp_path, "A")
+    state = AppState(undo_scope="session", undo_owner="ich")
+    shown = state.undo_candidate().timestamp
+    assert state.undo_last(expected=shown)
+    assert state.undo_last(expected=shown) is False
+    assert "Inzwischen" in state.messages[-1].text
+    assert (tmp_path / "aus" / "B").is_dir()
+
+
+@needs_ffmpeg
+def test_an_unwritable_journal_is_reported(release_dir, tmp_path, monkeypatch):
+    """Vorher hiess es "Zuruecknehmen mit ↶" - und ↶ kannte nichts."""
+    blocked = tmp_path / "datei"
+    blocked.write_text("kein Ordner")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocked))
+    state = state_for(release_dir)
+    state.load("eingang/Artist-Album-2026-GRP")
+    state.preview_rename()
+    assert state.apply_rename()
+    assert any("Undo-Protokoll lässt sich nicht schreiben" in m.text
+               for m in state.messages)

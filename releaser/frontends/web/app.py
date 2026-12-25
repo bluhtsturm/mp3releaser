@@ -26,11 +26,12 @@ Volume) und gilt danach für jede neue Sitzung - siehe :mod:`releaser.config`.
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Optional
 
@@ -42,6 +43,7 @@ try:
     import anyio                       # kommt mit FastAPI (Starlette)
     from fastapi import Body, Cookie, FastAPI, HTTPException, Response
     from fastapi.responses import FileResponse, JSONResponse
+    from starlette.requests import cookie_parser
 
     FASTAPI_AVAILABLE = True
 except ImportError:                    # pragma: no cover - ohne FastAPI
@@ -59,13 +61,21 @@ from ...service import BuildOptions
 from ...tagwriter import TagProfile, format_plan as format_tag_plan
 from ...text import printable
 from ...uistate import AppState, Level
-from ...undo import detail as undo_detail, produce_hint
+from ...undo import detail as undo_detail, owner_of, produce_hint
 
 STATIC = Path(__file__).parent / "static"
 COOKIE = "releaser_session"
 #: Sitzungen werden verworfen, wenn sie lange nicht benutzt wurden.
 SESSION_TTL = 3600.0
 MAX_SESSIONS = 64
+#: Woran ↶ einen Browser wiedererkennt, wenn seine Sitzung laengst weg ist -
+#: eine Zufallszahl, sonst nichts. Browser heben Cookies hoechstens 400 Tage
+#: auf; jeder Aufruf der Seite verlaengert.
+BROWSER_COOKIE = "releaser_browser"
+BROWSER_COOKIE_AGE = 365 * 24 * 3600
+_BROWSER_TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
+#: der Browser hinter der laufenden Anfrage, als Fingerabdruck
+_OWNER: ContextVar[str] = ContextVar("releaser_owner", default="")
 
 
 if FASTAPI_AVAILABLE:
@@ -159,7 +169,7 @@ class OneAtATime:
         self._book = threading.Lock()
 
     async def __call__(self, scope, receive, send):
-        key = _session_cookie(scope) if scope["type"] == "http" else None
+        key = _cookie(scope, COOKIE) if scope["type"] == "http" else None
         if not key:
             await self.app(scope, receive, send)
             return
@@ -179,17 +189,64 @@ class OneAtATime:
                     self.locks.pop(key, None)
 
 
-def _session_cookie(scope) -> Optional[str]:
+def _cookie(scope, wanted: str) -> Optional[str]:
+    # Derselbe Leser wie in FastAPI. SimpleCookie gab bei einem einzigen
+    # fremden Cookie, das ihm nicht gefiel, gar nichts zurueck - unter
+    # "localhost" teilen sich alle Dienste die Cookies.
     for name, value in scope.get("headers", []):
         if name == b"cookie":
-            jar = SimpleCookie()
-            try:
-                jar.load(value.decode("latin-1"))
-            except CookieError:
-                return None
-            morsel = jar.get(COOKIE)
-            return morsel.value if morsel is not None else None
+            found = cookie_parser(value.decode("latin-1")).get(wanted)
+            if found:
+                return found
     return None
+
+
+class KnowBrowser:
+    """Erkennt den Browser wieder, auch ueber das Ende der Sitzung hinaus.
+
+    Eine Sitzung lebt im Arbeitsspeicher: Nach einer Stunde Pause, einem
+    Neustart oder Neubau des Containers ist sie weg, und ↶ kannte die eigenen
+    Laeufe nicht mehr. Fuer alle freigeben kam nicht in Frage - dann naehme
+    einer zurueck, was ein anderer getan hat. Deshalb bekommt der Browser
+    eine eigene, langlebige Kennung, und das Protokoll merkt sich ihren
+    Fingerabdruck.
+
+    Gesetzt wird das Cookie hier und nicht in den Endpunkten: So steht es
+    schon in der Antwort auf die Seite selbst, bevor sie mehrere Anfragen
+    zugleich stellt. "lax", nicht "strict" wie bei der Sitzung: Sonst kaeme
+    es nicht mit, wenn jemand die Seite ueber einen Link von anderswo oeffnet
+    (etwa von einer Startseite fuer seine Dienste) - und bekaeme eine neue
+    Kennung, die alte waere ueberschrieben.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        token = _cookie(scope, BROWSER_COOKIE)
+        known = bool(token and _BROWSER_TOKEN.fullmatch(token))
+        if not known:
+            token = secrets.token_urlsafe(24)
+
+        async def tell(message):
+            if message["type"] == "http.response.start" \
+                    and (not known or scope["path"] == "/"):
+                cookie = (f"{BROWSER_COOKIE}={token}; HttpOnly; "
+                          f"Max-Age={BROWSER_COOKIE_AGE}; Path=/; "
+                          "SameSite=lax")
+                message = {**message, "headers": [
+                    *message.get("headers", []),
+                    (b"set-cookie", cookie.encode("ascii"))]}
+            await send(message)
+
+        previous = _OWNER.set(owner_of(token))
+        try:
+            await self.app(scope, receive, tell)
+        finally:
+            _OWNER.reset(previous)
 
 
 @dataclass
@@ -257,7 +314,8 @@ class SessionStore:
 
             key = secrets.token_urlsafe(16)
             # Das Protokoll liegt einmal auf dem Server und gehoert allen
-            # Sitzungen gemeinsam. Rueckgaengig darf jede aber nur das eigene.
+            # Sitzungen gemeinsam. Rueckgaengig darf jede aber nur das eigene
+            # - und das desselben Browsers von frueher, siehe KnowBrowser.
             state = AppState(source=self.source,
                              naming=self.naming, tags=self.tags,
                              build_options=replace(self.build_options),
@@ -533,10 +591,12 @@ def create_app(source: Optional[MountedSource] = None,
     # Zuletzt hinzugefuegt, also zuaeusserst: Die Sperre umfasst die ganze
     # Anfrage, das Maskieren der Antwort eingeschlossen
     app.add_middleware(OneAtATime)
+    app.add_middleware(KnowBrowser)
 
     def session(response: Response, key: Optional[str]) -> AppState:
         key, state = store.get(key)
         response.set_cookie(COOKIE, key, httponly=True, samesite="strict")
+        state.undo_owner = _OWNER.get()
         return state
 
     def answer(response: Response, state: AppState) -> Answer:
@@ -716,7 +776,9 @@ def create_app(source: Optional[MountedSource] = None,
         entries = state.undo_entries()
         last = entries[-1] if entries else None
         return Answer(
-            {"entries": [{"when": e.when, "release": e.release,
+            {"note": state.undo_note(), "nothing": state.nothing_to_undo(),
+             "entries": [{"id": e.timestamp,
+                          "when": e.when, "release": e.release,
                           "count": e.count, "kind": e.kind.value,
                           "label": e.kind.label,
                           # Einzelheiten nur fuer den Eintrag, der dran ist -
@@ -727,9 +789,10 @@ def create_app(source: Optional[MountedSource] = None,
 
     @app.post("/api/undo")
     def undo_apply(response: Response, force: bool = Body(False, embed=True),
+                   entry: Optional[float] = Body(None, embed=True),
                    releaser_session: Optional[str] = Cookie(default=None)):
         state = session(response, releaser_session)
-        state.undo_last(force=force)
+        state.undo_last(force=force, expected=entry)
         return answer(response, state)
 
     @app.post("/api/pattern")
@@ -852,6 +915,9 @@ def create_app(source: Optional[MountedSource] = None,
                     releaser_session: Optional[str] = Cookie(default=None)):
         dropped = store.drop(releaser_session)
         response.delete_cookie(COOKIE)
+        # Wer sich verabschiedet, hinterlaesst auch keine Laeufe fuer den
+        # Naechsten am selben Rechner
+        response.delete_cookie(BROWSER_COOKIE)
         return {"dropped": dropped}
 
     @app.exception_handler(AccessError)

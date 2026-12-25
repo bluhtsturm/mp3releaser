@@ -61,7 +61,7 @@ from .runtime import Variant, collect_metrics, detect_variant
 from .service import BuildOptions, BuildOutcome, ScanOutcome
 from .config import Config, ConfigError, load_config
 
-__version__ = "0.28.6"
+__version__ = "0.28.7"
 
 __all__ = [
     "__version__",

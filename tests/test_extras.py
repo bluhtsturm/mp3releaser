@@ -823,9 +823,16 @@ def test_web_start_names_the_settings_file(tmp_path, monkeypatch, capsys):
     mounts = f"eingang:{tmp_path / 'ein'}"
 
     assert cli.main(["web", "--mounts", mounts]) == 0
-    assert (f"Einstellungen: {settings} - noch nicht gespeichert"
-            in capsys.readouterr().err)
+    err = capsys.readouterr().err
+    assert f"Einstellungen: {settings} - noch nicht gespeichert" in err
+    assert "Undo-Protokoll: " in err and "nicht beschreibbar" not in err
     assert passed["settings_file"] == settings
+
+    # Ein Ordner statt des Volumes, der root gehoert: Das sagt der Start
+    (tmp_path / "datei").write_text("x")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "datei"))
+    assert cli.main(["web", "--mounts", mounts]) == 0
+    assert "undo.json - nicht beschreibbar" in capsys.readouterr().err
 
     monkeypatch.delenv("RELEASER_SETTINGS")
     assert cli.main(["web", "--mounts", mounts]) == 0

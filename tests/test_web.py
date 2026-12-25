@@ -1160,3 +1160,113 @@ def test_fields_say_how_they_are_counted(client):
     assert fields["artist"]["umlauts"] is True
     assert fields["url"]["umlauts"] is False
     assert fields["notes"]["wraps"] is True and fields["artist"]["wraps"] is False
+
+
+# ------------------------------------ ↶ nach Pause, Neustart und Neubau
+
+
+def _browser_cookie(client) -> dict:
+    return {"releaser_browser": client.cookies["releaser_browser"]}
+
+
+@needs_ffmpeg
+def test_undo_survives_a_restart(tree):
+    """Eine Sitzung lebt im Arbeitsspeicher. Nach einem Neustart hiess es
+    "Nichts rueckgaengig zu machen", obwohl alles im Protokoll stand."""
+    from releaser.service import naming_from_config
+
+    def service():
+        return create_app(MountedSource([Mount("eingang", tree / "eingang")]),
+                          naming=naming_from_config(group="GRP"))
+
+    before = sorted(p.name for p in (tree / "eingang").rglob("*"))
+    anna = TestClient(service())
+    load_release(anna)
+    done = anna.post("/api/produce", json={}).json()["done"]
+    assert done and sorted(
+        p.name for p in (tree / "eingang").rglob("*")) != before
+
+    restarted = service()
+    bernd = TestClient(restarted)
+    assert bernd.get("/").status_code == 200
+    assert bernd.get("/api/undo").json()["entries"] == []
+
+    again = TestClient(restarted, cookies=_browser_cookie(anna))
+    entries = again.get("/api/undo").json()["entries"]
+    assert entries
+    for entry in reversed(entries):
+        again.post("/api/undo", json={"entry": entry["id"]})
+    assert again.get("/api/undo").json()["entries"] == []
+    assert sorted(p.name for p in (tree / "eingang").rglob("*")) == before
+
+
+@needs_ffmpeg
+def test_undo_survives_the_end_of_the_session(tree):
+    from releaser.service import naming_from_config
+
+    app = create_app(MountedSource([Mount("eingang", tree / "eingang")]),
+                     naming=naming_from_config(group="GRP"))
+    client = TestClient(app)
+    load_release(client)
+    client.post("/api/plan/rename", json={})
+    client.post("/api/apply/rename", json={})
+    app.state.store.ttl = -1.0                       # eine Stunde Pause
+    assert client.get("/api/state").json()["loaded"] is False
+    app.state.store.ttl = 3600.0
+    assert len(client.get("/api/undo").json()["entries"]) == 1
+
+
+def test_the_browser_cookie(client):
+    """Schon mit der Seite selbst, langlebig, fuer Skripte unsichtbar - und
+    im Protokoll steht nur der Fingerabdruck."""
+    header = client.get("/").headers["set-cookie"]
+    assert header.startswith("releaser_browser=")
+    for part in ("HttpOnly", "SameSite=lax", "Max-Age=31536000", "Path=/"):
+        assert part in header
+    token = client.cookies["releaser_browser"]
+    # danach nur noch beim Aufruf der Seite, mit derselben Kennung
+    assert "releaser_browser" not in client.get(
+        "/api/state").headers.get("set-cookie", "")
+    client.get("/")
+    assert client.cookies["releaser_browser"] == token
+
+
+@pytest.mark.parametrize("value", ["", "kurz", "x" * 33, "a" * 31 + "!",
+                                   '"' + "a" * 28 + '\\012"'])
+def test_a_made_up_browser_cookie_is_replaced(tree, value):
+    app = create_app(MountedSource([Mount("eingang", tree / "eingang")]))
+    answer = TestClient(app).get(
+        "/api/info", headers={"cookie": f"releaser_browser={value}"})
+    assert answer.status_code == 200
+    fresh = answer.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    assert len(fresh) == 32 and fresh != value
+
+
+@needs_ffmpeg
+def test_the_journal_does_not_contain_the_token(client):
+    from releaser import undo
+
+    load_release(client)
+    client.post("/api/plan/rename", json={})
+    client.post("/api/apply/rename", json={})
+    text = undo.journal_path().read_text(encoding="utf-8")
+    assert client.cookies["releaser_browser"] not in text
+    assert undo.owner_of(client.cookies["releaser_browser"]) in text
+
+
+def test_foreign_cookies_do_not_hide_the_session():
+    """Unter "localhost" teilen sich alle Dienste die Cookies. Eines, das
+    Pythons SimpleCookie nicht mag, und die Sperre je Sitzung fiel aus."""
+    from releaser.frontends.web.app import COOKIE, _cookie
+
+    scope = {"headers": [(b"cookie",
+                          b'{"a":1}=x; b[c]=2; releaser_session=abc')]}
+    assert _cookie(scope, COOKIE) == "abc"
+    assert _cookie({"headers": []}, COOKIE) is None
+
+
+def test_ending_the_session_forgets_the_browser_too(client):
+    client.get("/")
+    client.get("/api/state")
+    client.post("/api/session/end", json={})
+    assert "releaser_browser" not in client.cookies
