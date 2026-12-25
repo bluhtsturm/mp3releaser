@@ -9,7 +9,8 @@ zwei Volumes - fuer den Kernel zwei Dateisysteme, und ``rename`` scheitert
 dort mit ``EXDEV``. Dann wird kopiert und erst *nach* vollstaendiger Kopie das
 Original geloescht. Die Kopie entsteht in einem eigenen Zwischenordner im Ziel
 und bekommt ihren Namen erst, wenn sie fertig ist. Scheitert sie, verschwindet
-der Zwischenordner; das Original bleibt, wie es war.
+der Zwischenordner; das Original bleibt, wie es war. Stuerzt das Programm dabei
+ab, raeumt ein spaeterer Lauf ihn weg.
 
 **Rueckgaengig.** Das Verschieben landet im selben Protokoll wie Umbenennen
 und Taggen (:mod:`releaser.undo`), als eigener Eintrag - die Ruecknahme holt
@@ -52,6 +53,7 @@ def move_path(src: Path, dst: Path) -> None:
     # weg.
     workshop = dst.parent / f"{TEMPORARY}{uuid4().hex[:8]}"
     workshop.mkdir()
+    _sweep(workshop)
     try:
         copy = workshop / dst.name
         if src.is_dir():
@@ -71,6 +73,56 @@ def move_path(src: Path, dst: Path) -> None:
     except OSError as exc:
         raise OSError(f"Die Kopie liegt vollständig unter {dst}, das Original "
                       f"ließ sich aber nicht ganz löschen: {exc}") from exc
+
+
+#: So heissen die Zwischenordner von move_path - und nur sie: Dateien, die beim
+#: Umbenennen auf ihren neuen Namen warten, sind Originale und haben hinten
+#: noch eine Nummer (naming.rename_stages).
+_WORKSHOP = re.compile(re.escape(TEMPORARY) + r"[0-9a-f]{8}(-weg)?")
+
+#: Sekunden ohne jede Aenderung, bis ein Zwischenordner als verlassen gilt
+ABANDONED = 3600
+
+
+def _sweep(own: Path) -> None:
+    """Entfernt Zwischenordner, die ein abgestuerzter Lauf hinterlassen hat.
+
+    Sie sind in der Oberflaeche nicht zu sehen und koennen so gross sein wie
+    ein Release. Verloren geht nichts: Das Original wird erst geloescht, wenn
+    die Kopie ihren Namen hat, und dann ist sie nicht mehr darin.
+
+    Wird noch kopiert, aendert sich staendig etwas. Massgeblich ist ``ctime``;
+    ``mtime`` uebernimmt die Kopie vom Original. Verglichen wird mit dem eben
+    angelegten eigenen Ordner, denn auf einem Netzlaufwerk geht die Uhr des
+    Servers.
+    """
+    try:
+        now = own.stat().st_ctime
+        leftovers = [Path(entry.path) for entry in os.scandir(own.parent)
+                     if entry.name != own.name
+                     and _WORKSHOP.fullmatch(entry.name)
+                     and entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for leftover in leftovers:
+        try:
+            if now - _last_change(leftover) < ABANDONED:
+                continue
+            # Erst umbenennen: Arbeitete doch noch jemand darin, scheitert
+            # dessen Kopie sofort - statt unbemerkt unvollstaendig zu werden
+            if not leftover.name.endswith("-weg"):
+                leftover = leftover.rename(f"{leftover}-weg")
+        except OSError:
+            continue
+        shutil.rmtree(leftover, ignore_errors=True)
+
+
+def _last_change(folder: Path) -> float:
+    newest = folder.lstat().st_ctime
+    for place, folders, files in os.walk(folder):
+        for name in (*folders, *files):
+            newest = max(newest, os.lstat(os.path.join(place, name)).st_ctime)
+    return newest
 
 
 def _reason(error: shutil.Error) -> str:

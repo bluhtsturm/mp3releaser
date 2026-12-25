@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1192 Tests
+python3 -m pytest tests -q          # 1200 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -409,6 +409,12 @@ Seit 0.28.8 läuft auch der Rückweg über temporäre Namen, beim Rollback wie b
 `undo`: Hatten zwei Dateien ihre Namen getauscht, überschrieb das direkte
 Zurückbenennen eine davon. Hin und zurück gehen jetzt durch dieselbe Funktion
 (`rename_stages`).
+
+**Verknüpfungen.** Ist `folder.jpg` nur eine Verknüpfung auf `cover.jpg`, muss
+sie den neuen Namen des Covers kennen. Seit 0.28.10 ziehen Verknüpfungen im
+Release mit, wenn sie auf etwas darin zeigen, und `undo` stellt sie wieder her.
+Vorher zeigten sie danach ins Leere, und `undo` hielt sie für verschwunden und
+verweigerte.
 
 **Die „intro"-Regel.** Das Original stellte Dateien namens `intro` den Artist
 voran, um Namensdopplungen zu vermeiden. Enthält das Muster ohnehin schon
@@ -1613,7 +1619,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1192 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1200 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -2137,6 +2143,12 @@ gegen den alten Stand fehlschlägt:
   Releases darin gemeinsam getaggt und umbenannt. Seit 0.28.9 liest `↶` nur neu
   ein, was schon eingelesen war, und ein eingehängter Ordner lässt sich nicht
   mehr selbst umbenennen oder verschieben.
+* **Container mit 0.28.9 durchgespielt**: zehn Releases in den Ausgabeordner und
+  zurück, belegter Name, fehlende Rechte, zwei Browser gleichzeitig, Absturz
+  mitten im Kopieren – in Ordnung. Gefunden: Eine Verknüpfung im Release zeigte
+  nach dem Umbenennen ins Leere und hielt `↶` auf, und nach dem Absturz blieb die
+  halbe Kopie für immer liegen, unsichtbar in der Oberfläche. Beides ist in
+  0.28.10 behoben.
 
 ### Was offen ist
 

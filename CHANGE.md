@@ -1,3 +1,49 @@
+# Änderungen – 0.28.10: Verknüpfungen und Reste eines Absturzes
+
+Stand: 25.12.2026 · Version 0.28.9 → **0.28.10**
+
+0.28.9 im Container durchgespielt: zehn Releases in den Ausgabeordner und
+zurück, belegter Name, fehlende Rechte, zwei Browser gleichzeitig, Absturz mitten
+im Kopieren. Alles in Ordnung bis auf zwei Randfälle, beide ohne Datenverlust.
+
+| | 0.28.9 | 0.28.10 |
+|---|---|---|
+| `folder.jpg` ist eine Verknüpfung auf `cover.jpg`, das Release wird umbenannt | zeigt danach ins Leere | zieht mit |
+| `↶` danach | verweigert („nicht mehr vorhanden“), ältere Releases dahinter nicht mehr erreichbar | geht, die Verknüpfung steht wieder wie vorher |
+| Absturz beim Kopieren in den Ausgabeordner | halbe Kopie `.mp3releaser-…` bleibt für immer | der nächste Lauf räumt sie weg |
+
+## Änderung
+
+* **Verknüpfungen ziehen mit**, wenn sie auf etwas im Release zeigen, auf Dateien
+  wie auf Ordner. Was hinauszeigt oder schon vorher ins Leere ging, bleibt, wie es
+  ist. Scheitert das Umbenennen, stehen auch die Verknüpfungen wieder wie vorher.
+* **Eine Verknüpfung ins Leere hält `↶` nicht mehr auf.** Damit lassen sich auch
+  Läufe aus älteren Fassungen zurücknehmen, die daran hingen.
+* **Halbe Kopien verschwinden**, sobald ein Release wieder in denselben Ordner
+  kopiert wird und an ihnen eine Stunde lang nichts mehr geschah. Verloren geht
+  dabei nichts: Das Original wird erst gelöscht, wenn die Kopie fertig ist und
+  ihren Namen hat.
+
+Beim Verschieben ziehen Verknüpfungen mit vollem Pfad (`/data/eingang/…`) nicht
+mit. Nach `↶` stimmen sie wieder.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1192 | 1200 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_undo.py`: Verknüpfungen in alle Richtungen, hin und zurück, mit
+  einem Fehler an jeder Stelle; Protokolleinträge aus älteren Fassungen.
+* `tests/test_output.py`: Welche Reste verschwinden und welche nicht – Dateien,
+  die beim Umbenennen auf ihren neuen Namen warten, heißen ähnlich und sind
+  Originale. Dazu: Wird eine laufende Kopie doch weggeräumt, bleibt das Original.
+* Einmalig, nicht im Projekt: 11 600 zufällige Ordner mit Verknüpfungen, davon
+  3600 mit einem Fehler unterwegs – ohne Abweichung.
+
+---
+
 # Änderungen – 0.28.9: ↶ lädt nicht mehr den ganzen Eingang
 
 Stand: 25.12.2026 · Version 0.28.8 → **0.28.9**

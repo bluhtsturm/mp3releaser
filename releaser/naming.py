@@ -706,7 +706,7 @@ def _check_existing_targets(plan: RenamePlan) -> None:
     for op in plan.ops:
         if not op.changed or op.dst in sources:
             continue
-        if op.dst.exists() and not _same_entry(op.src, op.dst):
+        if os.path.lexists(op.dst) and not _same_entry(op.src, op.dst):
             plan.collisions.append(f"Ziel existiert bereits: {op.dst}")
 
 
@@ -753,7 +753,8 @@ def apply_plan(plan: RenamePlan, release: Optional[Release] = None,
         if kind == "root":
             new_root = stage[-1].dst
         stages.append({op.src: op.dst for op in stage})
-    rename_stages([list(stage.items()) for stage in stages])
+    root = next((op.src for op in plan.ops if op.kind == "root"), None)
+    rename_stages([list(stage.items()) for stage in stages], root)
 
     if release is not None:
         _update_release_paths(release, stages, new_root)
@@ -764,7 +765,8 @@ def apply_plan(plan: RenamePlan, release: Optional[Release] = None,
 TEMPORARY = ".mp3releaser-"
 
 
-def rename_stages(stages: Sequence[Sequence[tuple[Path, Path]]]) -> None:
+def rename_stages(stages: Sequence[Sequence[tuple[Path, Path]]],
+                  root: Optional[Path] = None) -> None:
     """Benennt Stufe fuer Stufe um - ganz oder gar nicht.
 
     Innerhalb einer Stufe gelten alle Paare gleichzeitig: Zwei Dateien duerfen
@@ -772,12 +774,20 @@ def rename_stages(stages: Sequence[Sequence[tuple[Path, Path]]]) -> None:
     bekommen dann ihren neuen. Vorwaerts (:func:`apply_plan`) und rueckwaerts
     (:mod:`releaser.undo`) laeuft das ueber dieselbe Funktion.
 
+    Verknuepfungen im Release, die auf etwas darin zeigen, ziehen mit;
+    ``root`` ist der Ordner, in dem sie gesucht werden.
+
     Scheitert ein Schritt, steht danach alles wieder unter dem alten Namen.
     """
     token = uuid4().hex[:8]
+    links = _moving_links(root, [dict(stage) for stage in stages])
     #: je Stufe: [wo es gerade liegt, wo es herkommt]
     finished: list[list[list[Path]]] = []
     try:
+        # Zuerst, solange alles noch an seinem alten Platz liegt: So steht
+        # nach einem Fehler auch das alte Ziel wieder an derselben Stelle
+        for link, (_before, after) in links.items():
+            _point_to(link, after, token)
         for stage in stages:
             moved: list[list[Path]] = []
             finished.append(moved)
@@ -791,10 +801,58 @@ def rename_stages(stages: Sequence[Sequence[tuple[Path, Path]]]) -> None:
                 entry[0] = dst
     except BaseException as exc:
         stuck = _rollback(finished, token)
+        for link, (before, _after) in links.items():
+            try:
+                _point_to(link, before, token)
+            except OSError as problem:
+                stuck.append(f"{link} zeigte auf {before} ({problem})")
         if stuck:
             raise OSError(
                 f"{exc} - und nicht alles kam an seinen alten Platz zurück: "
                 + "; ".join(stuck)) from exc
+        raise
+
+
+def _moving_links(root: Optional[Path], stages: Sequence[dict[Path, Path]]
+                  ) -> dict[Path, tuple[str, str]]:
+    """Verknuepfungen, die nach dem Umbenennen ins Leere zeigten.
+
+    ``folder.jpg`` als Verknuepfung auf ``cover.jpg``: Bekommt das Cover einen
+    neuen Namen, muss die Verknuepfung ihn kennen. Rueckgabe je Verknuepfung
+    ihr Ziel jetzt und danach, so wie es in ihr steht. Was aus dem Release
+    hinauszeigt, bleibt unberuehrt.
+    """
+    links: dict[Path, tuple[str, str]] = {}
+    if root is None or not stages:
+        return links
+    for folder, folders, files in os.walk(root):
+        for name in (*folders, *files):
+            link = Path(folder, name)
+            if not link.is_symlink():
+                continue
+            before = os.readlink(link)
+            target = Path(os.path.normpath(link.parent / before))
+            if not target.is_relative_to(root):
+                continue
+            home = _remap(link, stages).parent
+            goal = _remap(target, stages)
+            if Path(os.path.normpath(home / before)) != goal:
+                after = (str(goal) if os.path.isabs(before)
+                         else os.path.relpath(goal, home))
+                links[link] = (before, after)
+    return links
+
+
+def _point_to(link: Path, target: str, token: str) -> None:
+    """Gibt einer Verknuepfung ein neues Ziel - in einem Schritt."""
+    if os.readlink(link) == target:
+        return
+    fresh = link.parent / f"{TEMPORARY}{token}-v"
+    os.symlink(target, fresh)
+    try:
+        os.replace(fresh, link)
+    except OSError:
+        fresh.unlink()
         raise
 
 

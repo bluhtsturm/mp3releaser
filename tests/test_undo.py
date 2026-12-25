@@ -1,5 +1,6 @@
 """Tests für das Rückgängigmachen von Umbenennungen."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from releaser import service, undo
+from releaser.model import Disc, Release, Track
 from releaser.naming import NamingProfile
 from releaser.undo import Entry, UndoError
 
@@ -757,3 +759,107 @@ def test_still_there_follows_the_files_through_later_runs(tmp_path):
     (ein / "Fertig" / "01.mp3").write_bytes(b"y")
     (aus / "Fertig").rename(tmp_path / "woanders")
     assert undo.still_there(undo.load()) == []
+
+
+# ================================================ Verknüpfungen im Release
+
+
+def _with_links(tmp_path):
+    """Zwei CDs und Cover, dazu Verknüpfungen in alle Richtungen."""
+    root = tmp_path / "album"
+    (root / "Scans").mkdir(parents=True)
+    (tmp_path / "fremd.jpg").write_bytes(b"fremd")
+    (root / "cover.jpg").write_bytes(b"cover")
+    (root / "Scans" / "back.jpg").write_bytes(b"back")
+    release = Release(artist="Neu", album="Album", year=2026)
+    for no in (1, 2):
+        path = root / f"cd {no}" / "x.mp3"
+        path.parent.mkdir()
+        path.write_bytes(b"cd%d" % no)
+        release.discs.append(Disc(no, tracks=[
+            Track(1, f"Titel {no}", 1.0, no, str(path))]))
+    links = {"folder.jpg": "cover.jpg", "Scans/vorn.jpg": "../cover.jpg",
+             "cd 1/rueckseite.png": "../Scans/back.jpg",
+             "zweite": "cd 2", "absolut.txt": str(root / "cover.jpg"),
+             "Scans/aussen.jpg": "../../fremd.jpg", "leer.jpg": "gibtsnicht"}
+    for name, target in links.items():
+        (root / name).symlink_to(target)
+    return root, release
+
+
+def _links(root):
+    return {str(p.relative_to(root)): os.readlink(p)
+            for p in sorted(root.rglob("*")) if p.is_symlink()}
+
+
+def _seen(root):
+    """Was man hinter jeder Verknüpfung findet."""
+    def content(path):
+        if path.is_dir():
+            return [q.read_bytes() for q in path.iterdir()]
+        return path.read_bytes() if path.is_file() else None
+
+    return sorted(repr(content(p)) for p in root.rglob("*") if p.is_symlink())
+
+
+def test_links_follow_a_rename_and_its_undo(tmp_path):
+    """"folder.jpg" zeigte danach ins Leere, und ↶ ging nicht mehr."""
+    root, release = _with_links(tmp_path)
+    before, seen = _links(root), _seen(root)
+    _plan, new = service.perform_rename(release, root, NamingProfile())
+    assert new != root and _seen(new) == seen
+    assert _links(new) != before
+    entry = undo.last()
+    assert undo.check(entry) == [] and undo.still_there([entry]) == [entry]
+    undo.undo(entry)
+    assert (_links(root), _seen(root)) == (before, seen)
+
+
+def test_a_broken_link_from_an_older_version_does_not_block(tmp_path):
+    root = tmp_path / "neu"
+    root.mkdir()
+    (root / "neu-01.jpg").write_bytes(b"cover")
+    (root / "neu-02.jpg").symlink_to("cover.jpg")       # bis 0.28.9
+    undo.record([(tmp_path / "alt" / "cover.jpg", tmp_path / "alt" / "neu-01.jpg"),
+                 (tmp_path / "alt" / "folder.jpg", tmp_path / "alt" / "neu-02.jpg"),
+                 (tmp_path / "alt", root)], "neu", stages=[2, 1])
+    entry = undo.last()
+    assert undo.check(entry) == []
+    undo.undo(entry)
+    assert (tmp_path / "alt" / "folder.jpg").read_bytes() == b"cover"
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["hin", "zurück"])
+def test_a_failed_rename_leaves_the_links_alone(tmp_path, monkeypatch, back):
+    root, release = _with_links(tmp_path)
+    if back:
+        _plan, root = service.perform_rename(release, root, NamingProfile())
+    before, names = _links(root), sorted(root.rglob("*"))
+    real_rename, real_replace = Path.rename, os.replace
+    failed = 0
+    for step in range(1, 60):
+        calls = iter(range(1, 1000))
+
+        def failing(real):
+            def call(*args):
+                if ".json" not in str(args[1]) and next(calls) == step:
+                    raise OSError("simulierter Fehler")
+                return real(*args)
+            return call
+
+        monkeypatch.setattr(Path, "rename", failing(real_rename))
+        monkeypatch.setattr(os, "replace", failing(real_replace))
+        try:
+            if back:
+                undo.undo(undo.last())
+            else:
+                service.perform_rename(release, root, NamingProfile())
+            break
+        except OSError:
+            failed += 1
+        finally:
+            monkeypatch.setattr(Path, "rename", real_rename)
+            monkeypatch.setattr(os, "replace", real_replace)
+        assert (_links(root), sorted(root.rglob("*"))) == (before, names), step
+    assert failed > 15
+    assert not root.exists()
