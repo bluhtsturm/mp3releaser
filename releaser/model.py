@@ -53,14 +53,23 @@ class Disc:
     def directory(self, root):
         """Verzeichnis, in dem die Dateien dieser CD liegen.
 
-        Fallback auf ``root``, wenn kein Track einen Pfad hat.
+        Verteilen sie sich auf mehrere (ein Ordner "Bonus" daneben), das
+        gemeinsame darueber - frueher galt der Ordner des ersten Tracks, und
+        die M3U brach am ersten Track ausserhalb davon ab. Fallback auf
+        ``root``, wenn kein Track einen Pfad hat.
         """
+        import os
         from pathlib import Path
 
-        for track in self.tracks:
-            if track.path:
-                return Path(track.path).parent
-        return Path(root)
+        parents = {str(Path(t.path).parent) for t in self.tracks if t.path}
+        if not parents:
+            return Path(root)
+        if len(parents) == 1:
+            return Path(parents.pop())
+        try:
+            return Path(os.path.commonpath(parents))
+        except ValueError:          # absolute und relative Pfade gemischt
+            return Path(root)
 
 
 #: So heißt ein Sampler im Artist-Feld - verglichen ohne Groß/Klein

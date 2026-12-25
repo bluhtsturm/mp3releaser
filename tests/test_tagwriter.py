@@ -390,3 +390,80 @@ def test_strip_existing_also_removes_apev2(tmp_path):
     apply_tags(plan_tags(release, profile), profile)
     with pytest.raises(APENoHeaderError):
         APEv2(path)
+
+
+# ------------------------------------------ nur schreiben, was sich aendert
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name,codec", [("01.flac", "flac"),
+                                        ("01.mp3", "libmp3lame"),
+                                        ("01.ogg", "libvorbis"),
+                                        ("01.m4a", "aac")])
+def test_fields_that_are_already_right_are_left_alone(tmp_path, name, codec):
+    """Aus "2026-03-14" wurde "2026" und von zwei Artists blieb einer - die
+    Vorschau zeigte davon nichts, und die Ruecknahme brachte es nicht
+    zurueck."""
+    from mutagen import File
+
+    from releaser import service, undo
+
+    path = encode(tmp_path / "R" / name, "-c:a", codec,
+                  "-metadata", "title=T", "-metadata", "album=Alt")
+    audio = File(path, easy=True)
+    audio["artist"], audio["date"] = ["Eins", "Zwei"], ["2026-03-14"]
+    audio["tracknumber"] = ["1"]
+    audio.save()
+
+    release = service.scan(tmp_path / "R").release
+    release.album = "Neu"
+    plan = service.preview_tags(release, TagProfile())
+    assert not {"artist", "date"} & {c.field for c in plan.changes}
+    service.write_tags(release, TagProfile())
+
+    after = File(path, easy=True)
+    assert after["artist"] == ["Eins", "Zwei"]
+    assert after["date"] == ["2026-03-14"]
+    assert after["album"] == ["Neu"]
+
+    undo.undo(undo.last())
+    restored = File(path, easy=True)
+    assert restored["album"] == ["Alt"]
+    assert restored["artist"] == ["Eins", "Zwei"]
+    assert restored["date"] == ["2026-03-14"]
+
+
+@needs_ffmpeg
+def test_strip_existing_still_writes_every_field(tmp_path):
+    from mutagen.flac import FLAC
+
+    from releaser import service
+
+    path = encode(tmp_path / "R" / "01.flac", "-c:a", "flac",
+                  "-metadata", "title=T", "-metadata", "artist=A",
+                  "-metadata", "album=B", "-metadata", "mood=weg")
+    release = service.scan(tmp_path / "R").release
+    release.album = "Neu"
+    service.write_tags(release, TagProfile(strip_existing=True))
+    audio = FLAC(path)
+    assert (audio["title"], audio["artist"], audio["album"]) == (
+        ["T"], ["A"], ["Neu"])
+    assert "mood" not in audio
+
+
+@needs_ffmpeg
+def test_extra_tags_get_the_fields_that_did_not_change(tmp_path):
+    """APEv2 entsteht erst - es braucht auch, was in ID3 schon stimmt."""
+    from mutagen.apev2 import APEv2
+
+    from releaser import service
+
+    path = encode(tmp_path / "R" / "01.mp3", "-c:a", "libmp3lame",
+                  "-metadata", "title=T", "-metadata", "artist=A",
+                  "-metadata", "album=B")
+    release = service.scan(tmp_path / "R").release
+    release.album = "Neu"
+    service.write_tags(release, TagProfile(write_apev2=True))
+    ape = APEv2(path)
+    assert (str(ape["Title"]), str(ape["Artist"]), str(ape["Album"])) == (
+        "T", "A", "Neu")

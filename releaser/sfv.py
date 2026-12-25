@@ -2,7 +2,8 @@
 
 Format: Kommentarzeilen beginnen mit ``;``, danach je eine Zeile
 ``dateiname CRC32`` mit acht Hexziffern. Zeilenenden CRLF, Kodierung CP437 —
-wie beim NFO, damit Umlaute in Dateinamen nicht zu Mojibake werden.
+wie beim NFO, damit Umlaute in Dateinamen nicht zu Mojibake werden. Kennt
+CP437 einen Dateinamen nicht, wird die Datei UTF-8; gelesen wird beides.
 
 Bei Mehr-CD-Releases entsteht standardmäßig ein SFV je CD-Verzeichnis mit
 nackten Dateinamen. Das entspricht dem, was Prüfprogramme erwarten: das SFV
@@ -11,6 +12,7 @@ liegt neben den Dateien, die es beschreibt.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +20,7 @@ from typing import Iterable, Optional, Sequence
 
 from .checksums import audio_crc32, crc32_file, format_crc
 from .model import Disc, Release
-from .text import to_codepage
+from .text import encode_listing
 
 _LINE = re.compile(r"^(?P<name>.+?)\s+(?P<crc>[0-9A-Fa-f]{8})\s*$")
 #: Eigene Kommentarzeile mit dem tagfreien Audio-CRC. Fremde Prüfprogramme
@@ -107,12 +109,38 @@ def parse_sfv(text: str) -> SfvFile:
 
 
 def read_sfv(path: str | Path, codepage: str = "cp437") -> SfvFile:
-    return parse_sfv(Path(path).read_bytes().decode(codepage, errors="replace"))
+    raw = Path(path).read_bytes()
+    try:
+        # Umlaute in CP437 sind kein gueltiges UTF-8 - was sich so lesen
+        # laesst, ist UTF-8 (oder reines ASCII, dann ist es einerlei).
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode(codepage, errors="replace")
+    return parse_sfv(text)
 
 
 def write_sfv(path: str | Path, sfv: SfvFile, codepage: str = "cp437",
               uppercase: bool = True) -> None:
-    Path(path).write_bytes(to_codepage(sfv.render(uppercase), codepage))
+    Path(path).write_bytes(encode_listing(
+        sfv.render(uppercase), (e.filename for e in sfv.entries), codepage))
+
+
+def _locate(base: Path, name: str) -> Path:
+    """Die Datei zu einem Eintrag, auch bei einem Namen in alter Kodierung.
+
+    Ein Dateiname, der kein UTF-8 ist, steht mit seinen Bytes im SFV und
+    wird als CP437 gelesen - das bildet jedes Byte eindeutig ab und laesst
+    sich deshalb zuruecknehmen.
+    """
+    target = base / name
+    if not target.is_file():
+        try:
+            raw = base / os.fsdecode(name.encode("cp437"))
+        except (UnicodeEncodeError, ValueError):
+            return target
+        if raw.is_file():
+            return raw
+    return target
 
 
 def verify_sfv(path: str | Path, directory: Optional[Path] = None) -> VerifyResult:
@@ -131,7 +159,7 @@ def verify_sfv(path: str | Path, directory: Optional[Path] = None) -> VerifyResu
     reference = parsed.audio_crcs
 
     for entry in parsed.entries:
-        target = base / entry.filename
+        target = _locate(base, entry.filename)
         if not target.is_file():
             result.missing.append(entry.filename)
             continue
@@ -220,10 +248,13 @@ def write_release_sfvs(
     extras = {e.lower() if e.startswith(".") else f".{e.lower()}"
               for e in extra_extensions}
 
-    # Verzeichnis -> zugehoerige CD, damit der Name aus der Nummer entsteht
-    disc_for: dict[Path, Disc] = {}
+    # Verzeichnis -> zugehoerige CDs, damit der Name aus der Nummer entsteht.
+    # Liegen mehrere CDs in einem Ordner, gilt das eine SFV fuer alle und
+    # traegt keine Nummer - frueher hiess es trotzdem "…-cd1.sfv".
+    discs_in: dict[Path, list[Disc]] = {}
     for disc in release.discs:
-        disc_for.setdefault(disc.directory(root), disc)
+        for directory in {Path(t.path).parent for t in disc.tracks if t.path}:
+            discs_in.setdefault(directory, []).append(disc)
 
     for directory, files in sfv_targets(release, root).items():
         candidates = list(files)
@@ -234,7 +265,9 @@ def write_release_sfvs(
             continue
         sfv = build_sfv(sorted(set(candidates)), comments=comments,
                         with_audio_crc=with_audio_crc)
-        target = directory / sfv_name(release, disc_for.get(directory),
+        owners = discs_in.get(directory, [])
+        target = directory / sfv_name(release,
+                                      owners[0] if len(owners) == 1 else None,
                                       use_catalog_no, stem)
         write_sfv(target, sfv, uppercase=uppercase)
         written.append(target)

@@ -478,3 +478,19 @@ def test_cli_missing_output_dir_is_an_error(tmp_path, capsys):
     assert cli.main(["release", str(root), str(template),
                      "--output-dir", str(tmp_path / "fehlt")]) == 2
     assert "Ausgabeordner gibt es nicht" in capsys.readouterr().err
+
+
+def test_unknown_codepage_is_a_clear_message(capsys):
+    from releaser.cli import main
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["--codepage", "gibtsnicht", "inspect", "x.skl"])
+    assert stopped.value.code == 2
+    assert "unbekannte Codepage: gibtsnicht" in capsys.readouterr().err
+
+
+def test_missing_dupe_list_is_named(capsys):
+    from releaser.cli import main
+
+    assert main(["dupe", "X", "--against", "/gibt/es/nicht"]) == 2
+    assert "/gibt/es/nicht" in capsys.readouterr().err

@@ -25,13 +25,14 @@ Aufbau des Fensters::
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
-from ..browse import Entry, Kind, LocalSource
-from ..fields import FieldView
+from ..browse import Entry, Kind, LocalSource, display_path
+from ..fields import FieldView, field_text, nfo_form
 from ..naming import NamingProfile, Scope, format_plan as format_rename_plan
-from ..text import CHARCASE_LABELS, CharCase
+from ..text import CHARCASE_LABELS, CharCase, printable
 from ..tagwriter import format_plan as format_tag_plan
 from ..uistate import Action, AppState, Level
 
@@ -235,6 +236,9 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         def __init__(self, window: "ReleaserWindow", view: FieldView):
             self.window = window
             self.view = view
+            #: was zuletzt aus dem Modell hier hineinkam - nur eine Abweichung
+            #: davon ist eine Eingabe
+            self.shown = view.value
 
             self.multiline = view.spec.kind == "lines"
             if self.multiline:
@@ -293,11 +297,20 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             else:
                 self.entry.set_text(value)
 
+        def show(self, value: str) -> None:
+            """Übernimmt den Wert aus dem Modell - ohne den Cursor in einem
+            Feld zu versetzen, das ihn schon zeigt."""
+            self.shown = value
+            if self.text() != value:
+                self.set_text(value)
+            self._update_counter()
+
         # -- Anzeige -------------------------------------------------------
 
         def _update_counter(self) -> None:
-            length = len(self.text())
-            if self.view.width:
+            # So lang, wie der Wert in der .nfo wird: "ü" steht dort als "ue"
+            length = len(nfo_form(self.view.spec, self.text()))
+            if self.view.width and not self.view.wraps:
                 self.counter.set_text(f"{length}/{self.view.width}")
                 too_long = length > self.view.width
                 self.counter.set_tooltip_text(
@@ -328,11 +341,21 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                 self.window._skip_form = False
 
         def _write_back(self) -> None:
-            if not self.window.state.set_field(self.view.spec.name, self.text()):
+            # Artist und Album stehen in mehreren Gruppen. Wer nur durch die
+            # zweite Zeile hindurchging, schrieb deren alten Wert über die
+            # Eingabe in der ersten.
+            if self.text() == self.shown:
+                return
+            state = self.window.state
+            if not state.set_field(self.view.spec.name, self.text()):
                 # Abgelehnt - alten Wert zurückschreiben, damit Anzeige und
                 # Modell nicht auseinanderlaufen.
-                self.set_text(self.view.value)
+                self.set_text(self.shown)
             else:
+                value = field_text(state.release, self.view.spec)
+                for row in self.window.rows:
+                    if row.view.spec.name == self.view.spec.name:
+                        row.show(value)
                 # Herkunft direkt an dieser Zeile nachziehen, statt das ganze
                 # Formular neu zu bauen.
                 from ..provenance import Origin
@@ -630,6 +653,12 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             self.dirname_entry.set_tooltip_text(
                 "Von Hand änderbar - der Text wird wörtlich übernommen")
             self.dirname_entry.connect("activate", self._on_dirname)
+            # Auch beim Verlassen: Wer nach dem Tippen gleich auf "Release
+            # erstellen" klickte, bekam den Namen aus dem Muster
+            focus = Gtk.EventControllerFocus()
+            focus.connect("leave", lambda *_a: self._on_dirname(
+                self.dirname_entry))
+            self.dirname_entry.add_controller(focus)
             dir_box.append(self.dirname_entry)
             box.append(dir_box)
 
@@ -717,7 +746,7 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                 text += f"   ·   Bild erkannt: {covers[0].name}"
             self.companions_label.set_text(text)
 
-            self.dir_line.set_text(f"{old_dir}  ->  {new_dir}")
+            self.dir_line.set_text(printable(f"{old_dir}  ->  {new_dir}"))
             self._refresh_file_rows(preview["rows"])
             self.collisions_label.set_text(
                 "Kollision: " + ", ".join(preview["collisions"])
@@ -775,8 +804,9 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
 
             for row in rows:
                 line = row["index"] + 1
-                old = Gtk.Label(label=(f"{row['folder']}/" if row["folder"]
-                                       else "") + row["old"],
+                old = Gtk.Label(label=printable(
+                                    (f"{row['folder']}/" if row["folder"]
+                                     else "") + row["old"]),
                                 xalign=0.0, selectable=True)
                 old.add_css_class("dim-label")
                 old.add_css_class("monospace")
@@ -865,7 +895,8 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
 
         def _refresh_browser(self) -> None:
             # Der Ordner, den die Liste zeigt - nicht das eingelesene Release
-            self.path_label.set_text(self.state.listed_path or "(Wurzel)")
+            self.path_label.set_text(
+                display_path(self.state.listed_path or "(Wurzel)"))
             self.scope_label.set_text(
                 f"Sichtbar: {self.state.source.description}")
 
@@ -944,6 +975,25 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             finally:
                 self._rebuilding = False
 
+        @contextmanager
+        def _form_stays(self):
+            """Für Eingaben, die beim Verlassen ihres Felds gelten.
+
+            Der Fokus ist dann schon unterwegs - beim Wechsel zum Reiter
+            „Felder“ in eine Zeile des Formulars. Würde es dabei neu gebaut,
+            suchte GTK den Weg zu einem Feld, das es nicht mehr gibt, und
+            das Programm stand für immer. Namen und Ausgabeordner ändern am
+            Aufbau nichts, höchstens an den Werten.
+            """
+            self._skip_form = True
+            try:
+                yield
+            finally:
+                self._skip_form = False
+            if self.state.release is not None:
+                for row in self.rows:
+                    row.show(field_text(self.state.release, row.view.spec))
+
         def _build_form_contents(self) -> None:
             self.rows = []
             while (child := self.form_box.get_first_child()) is not None:
@@ -1009,8 +1059,9 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         def _refresh_footer(self) -> None:
             self.status_label.set_text(self.state.status())
             buffer = self.messages_view.get_buffer()
-            buffer.set_text("\n".join(
-                f"{LEVEL_PREFIX[m.level]}{m.text}" for m in self.state.messages))
+            buffer.set_text(printable("\n".join(
+                f"{LEVEL_PREFIX[m.level]}{m.text}"
+                for m in self.state.messages)))
             errors = sum(1 for m in self.state.messages if m.level is Level.ERROR)
             warnings = sum(1 for m in self.state.messages
                            if m.level is Level.WARNING)
@@ -1046,7 +1097,8 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                        "file": self.state.naming.file_pattern,
                        "group": self.state.naming.group}[key]
             if value != current:
-                self.state.set_pattern(key, value)
+                with self._form_stays():
+                    self.state.set_pattern(key, value)
 
         @guarded
         def _on_case(self, dropdown, _param, key="case") -> None:
@@ -1058,11 +1110,11 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                 "00-" if check.get_active() else "", include_all=True)
 
         @guarded
-        @guarded
         def _on_output(self, entry) -> None:
             value = entry.get_text().strip()
             if value != (self.state.output_path or ""):
-                self.state.set_output(value)
+                with self._form_stays():
+                    self.state.set_output(value)
                 # Was übernommen wurde, nicht was getippt war: Nach Enter
                 # bleibt der Cursor im Feld, und ein abgelehnter Ordner
                 # stand weiter da - beim Verlassen des Felds kam dieselbe
@@ -1080,7 +1132,13 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
 
         @guarded
         def _on_dirname(self, entry) -> None:
-            self.state.set_literal_dirname(entry.get_text())
+            shown = self.state.preview_names()["directory"]
+            if shown is None or entry.get_text() == shown[1]:
+                return
+            with self._form_stays():
+                self.state.set_literal_dirname(entry.get_text())
+            # Was daraus geworden ist, nicht was getippt war
+            entry.set_text(self.state.preview_names()["directory"][1])
 
         @guarded
         def _on_check_release(self, *_args) -> None:
@@ -1222,7 +1280,7 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=12, margin_bottom=12,
                       margin_start=12, margin_end=12)
-        box.append(_scrolled_text(text))
+        box.append(_scrolled_text(printable(text)))
         close = Gtk.Button(label="Schließen", halign=Gtk.Align.END)
         close.connect("clicked", lambda *_: window.close())
         box.append(close)
@@ -1235,7 +1293,7 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                       margin_top=12, margin_bottom=12,
                       margin_start=12, margin_end=12)
-        box.append(_scrolled_text(text))
+        box.append(_scrolled_text(printable(text)))
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8,
                           halign=Gtk.Align.END)
@@ -1382,7 +1440,7 @@ def save_defaults(state: AppState, path: Optional[Path] = None) -> Path:
     config = load(target) if target.is_file() else Config()
 
     config.naming = dict(config.naming)
-    config.naming.update(naming_settings(state.naming))
+    config.naming.update(naming_settings(state.default_naming))
     # case_dir/case_file stehen jetzt ausdruecklich da - ein allgemeines
     # "case" wuerde beim Lesen nicht mehr gebraucht, aber verwirren
     config.naming.pop("case", None)
@@ -1411,7 +1469,7 @@ def _case_label(case: CharCase) -> str:
 
 def defaults_summary(state: AppState, target: Path) -> str:
     """Was gespeichert wurde - fuer die Bestaetigung nach dem Speichern."""
-    naming = state.naming
+    naming = state.default_naming
     prefix = naming.companion_prefix
     lines = [
         f"Gespeichert in {target}",

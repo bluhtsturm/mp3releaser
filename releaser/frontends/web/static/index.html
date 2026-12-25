@@ -109,11 +109,12 @@
   .grid { display: grid; grid-template-columns: 160px 1fr 70px 150px;
           gap: 8px 10px; padding: 10px 12px 14px; align-items: center; }
   .grid label { color: var(--dim); }
-  .grid input {
+  .grid input, .grid textarea {
     background: #10151a; color: var(--text); border: 1px solid var(--line);
     border-radius: 5px; padding: 6px 8px; font: inherit; width: 100%;
   }
-  .grid input:focus { outline: 1px solid var(--accent); }
+  .grid textarea { resize: vertical; font: inherit; }
+  .grid input:focus, .grid textarea:focus { outline: 1px solid var(--accent); }
   .grid input.over { border-color: var(--error); }
   .counter { color: var(--dim); font-size: 12px; text-align: right; }
   .counter.over { color: var(--error); }
@@ -283,7 +284,7 @@ function render(state) {
   // Der Ordner, den die Liste zeigt - nicht das eingelesene Release. Nach
   // dem Verschieben stand hier sonst "ausgang/…", während die Liste den
   // Eingang zeigte.
-  document.getElementById("crumbs").textContent = state.listed_path || "(Wurzel)";
+  document.getElementById("crumbs").textContent = state.listed_label || "(Wurzel)";
   const list = document.getElementById("entries");
   list.replaceChildren();
   for (const entry of state.entries) {
@@ -343,7 +344,7 @@ function formShape(state) {
 // Eingabefeld ist deshalb über Gruppe und Feld bestimmt.
 function fieldInput(form, groupIndex, name) {
   return form.querySelector(
-    `input[data-group-index="${groupIndex}"][data-field="${CSS.escape(name)}"]`);
+    `[data-group-index="${groupIndex}"][data-field="${CSS.escape(name)}"]`);
 }
 
 function renderForm(state) {
@@ -394,7 +395,11 @@ function buildForm(form, state, shape) {
       const label = document.createElement("label");
       label.textContent = field.label;
       label.htmlFor = id;
-      const input = document.createElement("input");
+      // Notizen sind mehrzeilig - ein einzeiliges Feld klebte eingefügte
+      // Zeilen aneinander
+      const input = document.createElement(
+        field.kind === "lines" ? "textarea" : "input");
+      if (field.kind === "lines") input.rows = 4;
       input.id = id;
       input.dataset.field = field.name;
       input.dataset.groupIndex = groupIndex;
@@ -414,7 +419,7 @@ function buildForm(form, state, shape) {
   });
 
   if (focus) {
-    const again = [...form.querySelectorAll("input[data-field]")].find(
+    const again = [...form.querySelectorAll("[data-field]")].find(
       input => input.dataset.groupTitle === focus.group
                && input.dataset.field === focus.name);
     if (again) {
@@ -432,17 +437,27 @@ function updateField(input, field) {
   input.placeholder = field.hint || "";
   input.title = field.width ? `${field.width} Zeichen Platz in der Vorlage` : "";
   input.dataset.width = field.width || "";
+  input.dataset.wraps = field.wraps ? "1" : "";
+  input.dataset.umlauts = field.umlauts ? "1" : "";
   const origin = input.nextElementSibling.nextElementSibling;
   origin.textContent = field.origin || "";
   countField(input);
 }
 
+// So lang, wie der Wert in der .nfo wird: Dort steht "ü" als "ue"
+function nfoLength(input) {
+  const text = input.value.normalize("NFC");
+  return (input.dataset.umlauts ? text.replace(/[äöüßÄÖÜẞ]/g, "xx") : text).length;
+}
+
 function countField(input) {
   const counter = input.nextElementSibling;
   const width = Number(input.dataset.width) || 0;
-  const length = input.value.length;
-  counter.textContent = width ? `${length}/${width}` : (length || "");
-  const over = width && length > width;
+  const length = nfoLength(input);
+  // Mehrzeiliges wird umbrochen - dort gibt es kein "zu lang"
+  const limit = input.dataset.wraps ? 0 : width;
+  counter.textContent = limit ? `${length}/${limit}` : (length || "");
+  const over = limit && length > limit;
   counter.classList.toggle("over", !!over);
   input.classList.toggle("over", !!over);
 }

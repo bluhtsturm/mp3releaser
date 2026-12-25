@@ -962,6 +962,18 @@ def main(argv: list[str] | None = None) -> int:
 
     args = ap.parse_args(argv)
 
+    import codecs
+
+    try:
+        codecs.lookup(args.codepage)
+    except LookupError:
+        ap.error(f"unbekannte Codepage: {args.codepage}")
+    # Dateinamen in alter Kodierung (kein UTF-8) mit ihren Bytes ausgeben,
+    # wie es "ls" tut - sonst bricht die Ausgabe mittendrin ab.
+    if getattr(sys.stdout, "errors", None) == "strict" \
+            and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="surrogateescape")
+
     from ..config import ConfigError, load as load_config
 
     try:
@@ -978,7 +990,8 @@ def main(argv: list[str] | None = None) -> int:
         print("abgebrochen", file=sys.stderr)
         return 130
     except FileNotFoundError as exc:
-        print(f"Fehler: Datei nicht gefunden: {exc.filename}", file=sys.stderr)
+        print(f"Fehler: Datei nicht gefunden: {exc.filename or exc}",
+              file=sys.stderr)
         return 2
     except ConfigError as exc:
         print(f"Fehler: {exc}", file=sys.stderr)

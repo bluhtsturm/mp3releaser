@@ -720,3 +720,130 @@ def test_untagged_mp3_title_comes_from_the_parsed_file_name(tmp_path):
     track = result.release.tracks[0]
     assert (track.title, track.no) == ("Intro", 1)
     assert result.origins.get_track(1, 1, "title") is Origin.FILENAME
+
+
+# ---------------------------------------------------- CD-Ordner, CUE, Ziffern
+
+
+def tone(folder: Path, name: str, *args: str) -> Path:
+    return encode(folder, name, "-f", "lavfi", "-i",
+                  "sine=frequency=440:duration=4", *args)
+
+
+@pytest.mark.parametrize("folder,number", [
+    ("CD1", 1), ("cd 2", 2), ("CD-1", 1), ("CD_03", 3), ("Disc 1 (Bonus)", 1),
+    ("CD1 - Der Titel", 1), ("disk.2", 2),
+    ("CD 2000", None), ("CDs", None), ("Bonus", None), ("CD1a", None),
+])
+def test_disc_number_from_the_folder(tmp_path, folder, number):
+    from releaser.audio.scan import _disc_from_dir
+
+    assert _disc_from_dir(tmp_path / folder / "x.mp3", tmp_path) == number
+
+
+@needs_ffmpeg
+def test_disc_folders_win_over_contradicting_tags(tmp_path):
+    """Steht in CD1 und CD2 beide Male "Disc 1", wurden beide CDs zu einer -
+    und das Erzeugen der M3U brach ab."""
+    from releaser.audio import scan_directory
+    from releaser.playlist import write_release_m3us
+
+    for cd in (1, 2):
+        folder = tmp_path / "R" / f"CD{cd}"
+        folder.mkdir(parents=True)
+        tone(folder, "01.mp3", "-c:a", "libmp3lame",
+               "-metadata", f"title=T{cd}", "-metadata", "track=1/1",
+               "-metadata", "disc=1/1")
+    result = scan_directory(tmp_path / "R")
+    assert [(d.number, [t.title for t in d.tracks])
+            for d in result.release.discs] == [(1, ["T1"]), (2, ["T2"])]
+    assert any("widersprechen" in w for w in result.warnings)
+    assert len(write_release_m3us(result.release, tmp_path / "R")) == 3
+
+
+@needs_ffmpeg
+def test_disc_tags_still_win_without_a_contradiction(tmp_path):
+    from releaser.audio import scan_directory
+
+    for cd, tag in ((1, 2), (2, 1)):
+        folder = tmp_path / "R" / f"CD{cd}"
+        folder.mkdir(parents=True)
+        tone(folder, "01.mp3", "-c:a", "libmp3lame",
+               "-metadata", f"title=T{cd}", "-metadata", f"disc={tag}")
+    release = scan_directory(tmp_path / "R").release
+    assert [(d.number, d.tracks[0].title) for d in release.discs] == [
+        (1, "T2"), (2, "T1")]
+
+
+def _cue(folder: Path, *titles: str, performer: str = "P") -> None:
+    lines = [f'PERFORMER "{performer}"', 'TITLE "Alb"', 'FILE "image.flac" WAVE']
+    for no, title in enumerate(titles, 1):
+        lines += [f"  TRACK {no:02d} AUDIO", f'    TITLE "{title}"',
+                  f"    INDEX 01 00:0{(no - 1) * 2}:00"]
+    (folder / "image.cue").write_text("\n".join(lines) + "\n")
+
+
+@needs_ffmpeg
+def test_each_cue_belongs_to_the_image_beside_it(tmp_path):
+    """Heissen die Images beider CDs gleich, landete das CUE von CD 1 auf
+    CD 2."""
+    from releaser.audio import scan_directory
+
+    for cd in (1, 2):
+        folder = tmp_path / "R" / f"CD{cd}"
+        folder.mkdir(parents=True)
+        tone(folder, "image.flac", "-c:a", "flac")
+        _cue(folder, f"CD{cd}-A", f"CD{cd}-B")
+    release = scan_directory(tmp_path / "R").release
+    assert [[t.title for t in d.tracks] for d in release.discs] == [
+        ["CD1-A", "CD1-B"], ["CD2-A", "CD2-B"]]
+
+
+@needs_ffmpeg
+def test_various_artists_from_a_cue_is_va(tmp_path):
+    from releaser.audio import scan_directory
+
+    tone(tmp_path, "image.flac", "-c:a", "flac")
+    _cue(tmp_path, "A", "B", performer="Various Artists")
+    assert scan_directory(tmp_path).release.artist == "VA"
+
+
+@needs_ffmpeg
+def test_a_superscript_digit_is_not_a_number(tmp_path):
+    """"²" ist fuer Python eine Ziffer, aber keine Zahl - das Einlesen des
+    ganzen Ordners brach ab."""
+    from releaser.audio import scan_directory
+
+    tone(tmp_path, "05 - x².mp3", "-c:a", "libmp3lame",
+           "-metadata", "title=T", "-metadata", "track=²")
+    assert scan_directory(tmp_path).release.tracks[0].no == 5
+
+
+def test_a_truncated_dec3_box_is_a_warning():
+    from releaser.audio.base import AudioInfo
+    from releaser.audio.mp4 import _apply_dec3
+
+    info = AudioInfo(path=Path("x.m4a"))
+    _apply_dec3(b"\0" * 4 + b"\0\0\0\x0adec3\0\xc7" + b"\0" * 8, info)
+    assert info.atmos is None
+    assert "beschädigt" in info.warnings[0]
+
+
+@needs_ffmpeg
+def test_names_in_an_old_encoding_become_readable(tmp_path):
+    """Latin-1-Namen aus alten Archiven: Titel und Album daraus muessen sich
+    schreiben lassen."""
+    import os
+
+    from releaser.audio import scan_directory
+
+    folder = os.fsdecode(os.fsencode(tmp_path) + b"/F\xfcr Elise")
+    try:
+        os.mkdir(folder)
+    except OSError:
+        pytest.skip("Dateisystem erlaubt nur UTF-8-Namen")
+    source = tone(tmp_path, "x.mp3", "-c:a", "libmp3lame")
+    os.rename(source, os.fsencode(folder) + b"/01 - M\xfcller.mp3")
+    release = scan_directory(folder).release
+    assert (release.album, release.dirname, release.tracks[0].title) == (
+        "Für Elise", "Für Elise", "Müller")

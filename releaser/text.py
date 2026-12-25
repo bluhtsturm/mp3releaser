@@ -12,6 +12,7 @@ import re
 import unicodedata
 from enum import Enum
 from pathlib import Path
+from typing import Iterable
 
 NFO_CODEPAGE = "cp437"
 
@@ -99,10 +100,88 @@ def capitalize_words(value: str, keep_minor: bool = True) -> str:
 
 def to_ascii(value: str) -> str:
     """Konvertiert nach 7-Bit-ASCII (Option 'ascii conversion for .nfo')."""
+    # NFC vorab: Namen aus macOS kommen zerlegt ("u" + Trema). Die Tabelle
+    # traf dann nicht, und aus "Für" wurde "Fur" statt "Fuer".
+    value = unicodedata.normalize("NFC", value)
     for src, dst in _ASCII_MAP.items():
         value = value.replace(src, dst)
     decomposed = unicodedata.normalize("NFKD", value)
     return "".join(c for c in decomposed if ord(c) < 128)
+
+
+#: Umlaute, die in der .nfo ausgeschrieben werden - siehe expand_umlauts
+_UMLAUTS = {"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss",
+            "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ẞ": "SS"}
+
+
+def expand_umlauts(value: str) -> str:
+    """Schreibt Umlaute aus: ä -> ae, ö -> oe, ü -> ue, ß -> ss.
+
+    In einem durchgehend gross geschriebenen Wort auch gross: "ÜBER" wird
+    "UEBER", nicht "UeBER"; "Übermut" bleibt "Uebermut". Andere Akzente
+    (é, ñ) bleiben - fuer sie gibt es keine deutsche Umschrift.
+    """
+    value = unicodedata.normalize("NFC", value)
+    if not any(char in _UMLAUTS for char in value):
+        return value
+    out: list[str] = []
+    for index, char in enumerate(value):
+        written = _UMLAUTS.get(char)
+        if written is None:
+            out.append(char)
+            continue
+        before = value[index - 1:index]
+        after = value[index + 1:index + 2]
+        shouting = (after.isupper() if after.isalpha() else before.isupper())
+        if shouting and (char.isupper() or before.isupper()):
+            written = written.upper()
+        out.append(written)
+    return "".join(out)
+
+
+def nfo_text(value: str, codepage: str = NFO_CODEPAGE) -> str:
+    """Ein Wert, wie er in der .nfo steht: Umlaute ausgeschrieben, der Rest
+    auf die Codepage gebracht.
+
+    Nur fuer eingesetzte Werte. Die Vorlage selbst laeuft hier nicht durch -
+    ihre Zeichen sind Grafik und stehen in festen Spalten.
+    """
+    return fit_codepage(expand_umlauts(value), codepage)
+
+
+#: Ein Byte eines Dateinamens, das kein UTF-8 ist (PEP 383)
+_RAW_BYTE = re.compile("[\udc80-\udcff]")
+
+
+def printable(name: str) -> str:
+    """Ein Dateiname als anzeigbarer Text.
+
+    Linux-Dateinamen sind Bytes. Stammen sie aus einer alten Kodierung
+    (Latin-1/CP1252 statt UTF-8), traegt Python sie als Ersatzzeichen, die
+    sich nicht als UTF-8 ausgeben lassen: Ein einziger solcher Name liess
+    die Weboberflaeche mit "Internal Server Error" scheitern und das
+    Tag-Schreiben abbrechen. Fuer Pfade gilt weiter der Originalname.
+    """
+    return _RAW_BYTE.sub(
+        lambda m: bytes([ord(m.group()) - 0xDC00]).decode("cp1252", "replace"),
+        name)
+
+
+def encode_listing(text: str, names: Iterable[str],
+                   codepage: str = NFO_CODEPAGE) -> bytes:
+    """Kodiert eine SFV oder M3U, ohne ihre Dateinamen zu veraendern.
+
+    Ein Name, den die Codepage nicht kennt ("東京.mp3", zerlegte Umlaute aus
+    macOS), stand frueher als "??.mp3" darin - die Pruefung meldete die Datei
+    als fehlend, und kein Abspieler fand sie. Dann wird die ganze Liste
+    UTF-8, sonst bleibt es bei der Codepage.
+    """
+    try:
+        for name in names:
+            name.encode(codepage)
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="surrogateescape")
+    return to_codepage(text, codepage)
 
 
 def fit_codepage(value: str, codepage: str = NFO_CODEPAGE) -> str:

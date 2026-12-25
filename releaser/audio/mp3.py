@@ -88,7 +88,7 @@ def _apply_id3(tags, info: AudioInfo) -> None:
             break
 
     year = text("TDRC") or text("TYER") or text("TDRL")
-    if year[:4].isdigit():
+    if year[:4].isdecimal():
         info.year = int(year[:4])
 
     info.track_no, info.total_tracks = _split_pair(text("TRCK"))
@@ -100,6 +100,6 @@ def _split_pair(value: str) -> tuple[int | None, int | None]:
     if not value:
         return None, None
     head, _, tail = value.partition("/")
-    num = int(head) if head.strip().isdigit() else None
-    total = int(tail) if tail.strip().isdigit() else None
+    num = int(head) if head.strip().isdecimal() else None
+    total = int(tail) if tail.strip().isdecimal() else None
     return num, total

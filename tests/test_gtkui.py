@@ -1567,3 +1567,129 @@ def test_rejected_output_folder_is_reported_once(release_tree):
     assert "FOKUS True" in result.stdout
     assert "FEHLER 1" in result.stdout
     assert "FELD ''" in result.stdout
+
+
+@needs_gtk
+@needs_ffmpeg
+def test_the_same_field_in_several_groups_stays_in_step(release_tree):
+    """Artist steht in mehreren Gruppen. Wer nach der Eingabe durch die zweite
+    Zeile ging, bekam den alten Wert zurueck."""
+    result = run_in_display(f"""
+        import sys; sys.path.insert(0, {str(ROOT)!r})
+        import gi; gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, Gtk
+        from releaser.browse import Mount, MountedSource
+        from releaser.frontends.gtkui import ReleaserWindow
+        from releaser.uistate import AppState
+
+        state = AppState(source=MountedSource(
+            [Mount("eingang", {str(release_tree / 'eingang')!r})]))
+        state.load_template({str(release_tree / 'vorlage.skl')!r})
+        app = Gtk.Application(application_id="de.test.rows",
+                              flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+        def activate(a):
+            window = ReleaserWindow(a, state)
+            state.load("eingang/Artist-Album-2026-GRP")
+            rows = [r for r in window.rows if r.view.spec.name == "artist"]
+            print("ROWS", len(rows) > 1)
+            rows[0].set_text("Für Ümit"); rows[0]._commit()
+            print("SECOND", rows[1].text())
+            for row in rows[1:]:
+                row._commit()
+            print("MODEL", state.release.artist)
+            year = next(r for r in window.rows if r.view.spec.name == "year")
+            year.set_text("2025"); year._commit()
+            year.set_text("abc"); year._commit()
+            print("YEAR", state.release.year, year.text())
+            album = next(r for r in window.rows
+                         if r.view.spec.name == "album" and r.view.width)
+            album.set_text("Größe"); print("COUNT", album.counter.get_text())
+            window.dirname_entry.set_text("Mein Name")
+            window._on_dirname(window.dirname_entry)
+            print("DIR", window.dirname_entry.get_text(),
+                  state.preview_names()["directory"][1])
+            a.quit()
+
+        app.connect("activate", activate)
+        raise SystemExit(app.run([]))
+    """)
+    assert result.returncode == 0, result.stderr
+    assert "ROWS True" in result.stdout
+    assert "SECOND Für Ümit" in result.stdout
+    assert "MODEL Für Ümit" in result.stdout
+    assert "YEAR 2025 2025" in result.stdout
+    assert "COUNT 7/" in result.stdout
+    assert "DIR mein_name mein_name" in result.stdout
+
+
+@needs_gtk
+@needs_ffmpeg
+@pytest.mark.parametrize("source", ["dirname", "dir", "group", "output"])
+def test_switching_to_the_fields_tab_does_not_freeze(release_tree, source):
+    """Muster, Gruppe oder Ausgabeordner geändert, dann auf „Felder“ geklickt:
+    Das Formular wurde neu gebaut, während GTK den Fokus dorthin gab - und das
+    Programm stand in einer Endlosschleife."""
+    target = release_tree / "fertig"
+    target.mkdir()
+    result = run_in_display(f"""
+        import os, signal, sys; sys.path.insert(0, {str(ROOT)!r})
+        # Die Schleife läuft in GTK und meldet sich millionenfach: nach 20
+        # Sekunden ist Schluss, und die Meldungen bleiben nicht im Speicher
+        signal.alarm(20)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        import gi; gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, GLib, Gtk
+        from releaser.browse import Mount, MountedSource
+        from releaser.frontends.gtkui import ReleaserWindow
+        from releaser.uistate import AppState
+
+        source = {source!r}
+        state = AppState(source=MountedSource(
+            [Mount("eingang", {str(release_tree / 'eingang')!r}),
+             Mount("fertig", {str(target)!r})]))
+        state.load_template({str(release_tree / 'vorlage.skl')!r})
+        app = Gtk.Application(application_id="de.test.freeze",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+        def activate(a):
+            window = ReleaserWindow(a, state)
+            window.present()
+            state.load("eingang/Artist-Album-2026-GRP")
+            notebook = window.dirname_entry.get_ancestor(Gtk.Notebook)
+            entry = (window.dirname_entry if source == "dirname"
+                     else window.output_entry if source == "output"
+                     else window.pattern_entries[source])
+
+            def fields():
+                # Im Formular muss schon einmal der Cursor gestanden haben -
+                # dorthin gibt GTK den Fokus zurück
+                window.rows[1].entry.grab_focus()
+                notebook.set_current_page(1)
+                GLib.timeout_add(150, edit)
+
+            def edit():
+                entry.grab_focus()
+                entry.set_text("fertig" if source == "output" else "Neu")
+                GLib.timeout_add(150, back)
+
+            def back():
+                notebook.set_current_page(0)
+                GLib.timeout_add(150, done)
+
+            def done():
+                focus = window.get_focus()
+                print("FOCUS", focus is not None and focus.get_mapped())
+                print("TAKEN", state.output_path if source == "output"
+                      else state.naming.group if source == "group"
+                      else state.naming.dir_pattern)
+                a.quit()
+
+            GLib.timeout_add(400, fields)
+
+        app.connect("activate", activate)
+        raise SystemExit(app.run([]))
+    """)
+    assert result.returncode == 0, "steht oder abgebrochen"
+    assert "FOCUS True" in result.stdout
+    assert f"TAKEN {'fertig' if source == 'output' else 'Neu'}" in result.stdout

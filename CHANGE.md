@@ -1,3 +1,69 @@
+# Änderungen – 0.28.5: Umlaute in der .nfo ausgeschrieben, Funde aus der Durchsicht
+
+Stand: 25.12.2026 · Version 0.28.4 → **0.28.5**
+
+## Umlaute in der .nfo
+
+`ä` → `ae`, `ö` → `oe`, `ü` → `ue`, `ß` → `ss`; in groß geschriebenen Wörtern
+groß (`ÜBER` → `UEBER`, `Übermut` → `Uebermut`). Neue Funktion
+`text.expand_umlauts`, angewandt auf jeden eingesetzten Wert **vor** Umbruch
+und Ausrichtung – aus einem Zeichen werden zwei, der Rahmen bleibt trotzdem
+gerade. Vorschau und Datei sind gleich.
+
+* Die Zähler an den Feldern (Web und Desktop), „wird abgeschnitten“ und die
+  Tracktitel-Warnung rechnen mit der Länge in der .nfo.
+* Unverändert: Tags und Eingabefelder, Adressen (`mueller.de` ist nicht
+  `müller.de`), der feste Text einer eigenen Vorlage und andere Akzente (`é`).
+
+## Funde aus der Durchsicht
+
+Diesmal jedes Modul gelesen, nicht nur das Neue. Jeder Fund erst
+nachgestellt, dann behoben:
+
+| Fund | Folge vorher | Änderung |
+|---|---|---|
+| **Tag-Schreiben überschrieb Felder, die schon stimmten** | Aus dem Datum `2026-03-14` wurde `2026`, von zwei Artists blieb der erste – in der Vorschau stand davon nichts, und `↶` brachte es nicht zurück | Geschrieben wird nur, was die Vorschau nennt. Bei „vorhandene Tags entfernen“ und für neu entstehende Zusatztags weiterhin alles |
+| **CD1 und CD2, in den Tags beide „Disc 1“** | Beide wurden zu einer CD mit doppelten Tracknummern, das Erzeugen der M3U brach ab | Widersprechen sich Ordner und Tags, gelten die Ordner, mit Hinweis. Erkannt werden auch „CD-1“, „CD1 - Titel“, „Disc 1 (Bonus)“ |
+| **Verzeichnisname von Hand galt für alle weiteren Releases** | Das nächste Release hieß wie das vorige, und „Als Standard“ machte den Namen zum Muster | Er gilt für dieses eine Release; danach wieder das Muster, das auch gespeichert wird |
+| **Desktop fror ein** | Muster, Gruppe oder Ausgabeordner geändert, dann auf den Reiter „Felder“ geklickt: Das Formular wurde neu gebaut, während GTK den Fokus dorthin gab – Endlosschleife, nur noch abzuschießen | Diese Eingaben ziehen im Formular nur die Werte nach, gebaut wird nichts |
+| **Desktop: Tab stellte die Eingabe zurück** | Artist steht in mehreren Gruppen. Wer nach der Änderung durch die zweite Zeile ging, schrieb deren alten Wert zurück | Alle Zeilen eines Felds ziehen mit; geschrieben wird nur, was jemand geändert hat |
+| **Desktop: Verzeichnisname galt nur nach Enter** | Tippen, dann „Release erstellen“ – und der Ordner hieß nach dem Muster | Gilt auch beim Verlassen des Felds, wie im Web |
+| **Web: ein Symlink aus dem Einhängepunkt hinaus** | Der ganze Ordner ließ sich nicht öffnen | Der Link bleibt unsichtbar, der Ordner geht auf |
+| **Dateinamen in alter Kodierung (Latin-1)** | „Internal Server Error“ im Web, das Tag-Schreiben brach ab | Sie erscheinen lesbar (`Für Elise`) und führen zur richtigen Datei |
+| **SFV und M3U mit Namen, die CP437 nicht kennt** | `??.mp3` darin; die Prüfung meldete die Datei als fehlend | Dann wird die Datei UTF-8; gelesen wird beides |
+| **M3U eines Samplers** | „VA - Titel“ vor jedem Track | Der Artist des Tracks. Ein CUE-Image heißt wie das Release statt wie sein erster Track |
+| **Zwei CDs mit gleichnamigem Image** (`CD1/image.flac`, `CD2/image.flac`) | Die Trackliste von CD 1 landete auf CD 2 | Es zählt die Datei neben dem CUE |
+| **Zwei CDs in einem Ordner** | Umbenennen brach ab; das SFV für beide hieß `…-cd1.sfv` | Der Ordner behält seinen Namen, das SFV trägt keine Nummer |
+| **Tracks einer CD in zwei Ordnern** | Das Erzeugen der M3U brach ab | Die M3U liegt im gemeinsamen Ordner darüber |
+| **Notizen** | „abgeschnitten“ gemeldet, obwohl sie umbrechen; im Web klebten eingefügte Zeilen aneinander | Keine falsche Warnung; im Web ein mehrzeiliges Feld |
+| **`²` in Tracknummer oder Jahr, beschädigte `dec3`-Box** | Der ganze Ordner ließ sich nicht einlesen | Wird übergangen bzw. als Hinweis gemeldet |
+
+Kleineres: Zerlegte Umlaute aus macOS wurden in Namen zu `u` statt `ue`. Ein
+CUE mit „Various Artists“ ergibt `VA` wie beim Einlesen aus Tags. Ein Titel nur
+aus Zeichen, die in Namen nicht vorkommen, ergab mit `#Trk` die versteckte
+Datei `.mp3`, jetzt die Tracknummer. Ein Zeilenumbruch in einem Tag klebte
+Wörter in der .nfo aneinander. Eine unbekannte `--codepage` endete in einem
+Traceback, `dupe` nannte eine fehlende Liste „None“.
+
+Bekannte Grenze: Ändert man das Jahr selbst, steht danach nur das neue Jahr im
+Tag, und `↶` stellt „2026“ wieder her, nicht „2026-03-14“.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 993 | 1069 |
+| Prüfungen in der echten Browser-Engine | 25 | 26 |
+| `pyflakes` | sauber | sauber |
+
+Neu ist `tests/test_umlauts.py`; die Tests zu den Funden stehen bei ihren
+Modulen. Gegen 0.28.4 laufen gelassen, schlagen sie fehl – bis auf die, die
+festhalten, was gleich bleiben soll. Zwei vorhandene Tests erwarteten das alte
+Verhalten („Die Ärzte“ in der .nfo, Tabulator ersatzlos gestrichen) und sind
+angepasst.
+
+---
+
 # Änderungen – 0.28.4: Funde aus der Code-Durchsicht
 
 Stand: 25.11.2026 · Version 0.28.3 → **0.28.4**

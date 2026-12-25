@@ -294,8 +294,16 @@ def apply_tags(plan: TagPlan, profile: Optional[TagProfile] = None,
     protokolliert: das ist die einzige Stelle, durch die jedes Schreiben
     muss. In der Schicht darueber haette es jeder Aufrufer umgehen koennen,
     der ``apply_tags`` direkt nimmt.
+
+    Felder, die laut Plan schon stimmen, bleiben unangetastet. Frueher wurden
+    sie mit dem normalisierten Wert ueberschrieben: Aus dem Datum
+    "2026-03-14" wurde "2026", von zwei Artists blieb der erste - ohne dass
+    die Vorschau es zeigte oder die Ruecknahme es wiederherstellen konnte.
     """
     profile = profile or TagProfile()
+    changing: dict[Path, set[str]] = {}
+    for change in plan.changes:
+        changing.setdefault(change.path, set()).add(change.field)
     if journal:
         plan.journal = _record_previous(plan)
     written: list[Path] = []
@@ -303,7 +311,10 @@ def apply_tags(plan: TagPlan, profile: Optional[TagProfile] = None,
         writer = WRITERS.get(path.suffix.lower())
         if writer is None:
             continue
-        writer(path, values, profile)
+        # Wird vorher alles entfernt, muss auch alles wieder hinein
+        keep = (frozenset() if profile.strip_existing
+                else frozenset(values) - changing.get(path, set()))
+        writer(path, values, profile, keep)
         written.append(path)
     return written
 
@@ -386,11 +397,19 @@ def _split_pair(value: str) -> tuple[Optional[int], Optional[int]]:
     if not value:
         return None, None
     head, _, tail = value.partition("/")
-    return (int(head) if head.strip().isdigit() else None,
-            int(tail) if tail.strip().isdigit() else None)
+    return (int(head) if head.strip().isdecimal() else None,
+            int(tail) if tail.strip().isdecimal() else None)
 
 
-def write_mp3(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+#: Kein Feld ist auszulassen
+NOTHING: frozenset[str] = frozenset()
+
+
+def write_mp3(path: Path, values: dict[str, str], profile: TagProfile,
+              keep: frozenset[str] = NOTHING) -> None:
+    """``keep`` nennt die Felder, die schon stimmen und so bleiben, wie sie in
+    der Datei stehen. Die Zusatztags (APEv2, Lyrics3v2) bekommen trotzdem
+    alles - sie entstehen womoeglich gerade erst."""
     from mutagen.id3 import (
         COMM, ID3, ID3NoHeaderError, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK,
     )
@@ -422,11 +441,13 @@ def write_mp3(path: Path, values: dict[str, str], profile: TagProfile) -> None:
         if name not in values:
             continue
         value = values[name]
+        if name in keep and tags.getall(frame_class.__name__):
+            continue
         tags.delall(frame_class.__name__)
         if value:
             tags.add(frame_class(encoding=3, text=value))
 
-    if "comment" in values:
+    if "comment" in values and not ("comment" in keep and tags.getall("COMM")):
         tags.delall("COMM")
         if values["comment"]:
             tags.add(COMM(encoding=3, lang="eng", desc="",
@@ -460,9 +481,10 @@ APE_KEYS = {
 }
 
 
-def _fill_ape(tags, values: dict[str, str]) -> None:
+def _fill_ape(tags, values: dict[str, str],
+              keep: frozenset[str] = NOTHING) -> None:
     for name, key in APE_KEYS.items():
-        if name not in values:
+        if name not in values or (name in keep and key in tags):
             continue
         if values[name]:
             tags[key] = values[name]
@@ -481,7 +503,8 @@ def _write_apev2(path: Path, values: dict[str, str]) -> None:
     ape.save(path)
 
 
-def _write_vorbis_like(audio, values: dict[str, str], profile: TagProfile) -> None:
+def _write_vorbis_like(audio, values: dict[str, str], profile: TagProfile,
+                       keep: frozenset[str] = NOTHING) -> None:
     """Vorbis-Comments schreiben - gleich fuer FLAC, Ogg Vorbis und Opus."""
     if profile.strip_existing:
         audio.delete()
@@ -491,7 +514,7 @@ def _write_vorbis_like(audio, values: dict[str, str], profile: TagProfile) -> No
         "album": "album", "genre": "genre", "date": "date", "comment": "comment",
     }
     for name, key in mapping.items():
-        if name not in values:
+        if name not in values or (name in keep and key in audio):
             continue
         if values[name]:
             audio[key] = values[name]
@@ -501,7 +524,7 @@ def _write_vorbis_like(audio, values: dict[str, str], profile: TagProfile) -> No
     # Vorbis trennt Nummer und Gesamtzahl in eigene Felder.
     for name, num_key, total_key in (("tracknumber", "tracknumber", "tracktotal"),
                                      ("discnumber", "discnumber", "disctotal")):
-        if name not in values:
+        if name not in values or (name in keep and num_key in audio):
             continue
         number, total = _split_pair(values[name])
         for key, value in ((num_key, number), (total_key, total)):
@@ -513,25 +536,29 @@ def _write_vorbis_like(audio, values: dict[str, str], profile: TagProfile) -> No
     audio.save()
 
 
-def write_flac(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+def write_flac(path: Path, values: dict[str, str], profile: TagProfile,
+               keep: frozenset[str] = NOTHING) -> None:
     from mutagen.flac import FLAC
 
-    _write_vorbis_like(FLAC(path), values, profile)
+    _write_vorbis_like(FLAC(path), values, profile, keep)
 
 
-def write_ogg(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+def write_ogg(path: Path, values: dict[str, str], profile: TagProfile,
+              keep: frozenset[str] = NOTHING) -> None:
     from mutagen.oggvorbis import OggVorbis
 
-    _write_vorbis_like(OggVorbis(path), values, profile)
+    _write_vorbis_like(OggVorbis(path), values, profile, keep)
 
 
-def write_opus(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+def write_opus(path: Path, values: dict[str, str], profile: TagProfile,
+               keep: frozenset[str] = NOTHING) -> None:
     from mutagen.oggopus import OggOpus
 
-    _write_vorbis_like(OggOpus(path), values, profile)
+    _write_vorbis_like(OggOpus(path), values, profile, keep)
 
 
-def write_musepack(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+def write_musepack(path: Path, values: dict[str, str], profile: TagProfile,
+                   keep: frozenset[str] = NOTHING) -> None:
     """Musepack traegt APEv2 - dieselbe Abbildung wie beim MP3-Zusatztag."""
     from mutagen.musepack import Musepack
 
@@ -541,11 +568,12 @@ def write_musepack(path: Path, values: dict[str, str], profile: TagProfile) -> N
     if profile.strip_existing:
         audio.delete()
         audio.add_tags()
-    _fill_ape(audio.tags, values)
+    _fill_ape(audio.tags, values, keep)
     audio.save()
 
 
-def write_mp4(path: Path, values: dict[str, str], profile: TagProfile) -> None:
+def write_mp4(path: Path, values: dict[str, str], profile: TagProfile,
+              keep: frozenset[str] = NOTHING) -> None:
     from mutagen.mp4 import MP4
 
     audio = MP4(path)
@@ -560,7 +588,7 @@ def write_mp4(path: Path, values: dict[str, str], profile: TagProfile) -> None:
         "date": "\xa9day",
     }
     for name, atom in atoms.items():
-        if name not in values:
+        if name not in values or (name in keep and atom in audio.tags):
             continue
         if values[name]:
             audio.tags[atom] = [values[name]]
@@ -568,7 +596,7 @@ def write_mp4(path: Path, values: dict[str, str], profile: TagProfile) -> None:
             del audio.tags[atom]
 
     for name, atom in (("tracknumber", "trkn"), ("discnumber", "disk")):
-        if name not in values:
+        if name not in values or (name in keep and atom in audio.tags):
             continue
         number, total = _split_pair(values[name])
         if number:
@@ -580,7 +608,7 @@ def write_mp4(path: Path, values: dict[str, str], profile: TagProfile) -> None:
 
 
 #: Endung -> Writer. Was hier fehlt, kann keine Tags tragen.
-WRITERS: dict[str, Callable[[Path, dict[str, str], TagProfile], None]] = {
+WRITERS: dict[str, Callable[..., None]] = {
     ".mp3": write_mp3,
     ".flac": write_flac,
     ".ogg": write_ogg,

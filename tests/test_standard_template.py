@@ -85,7 +85,7 @@ def test_renders_a_full_release_at_constant_width():
     widths = {len(line) for line in text.split("\n") if line}
     assert widths == {78}
 
-    for expected in ("Die Ärzte", "Ein Album (Deluxe)", "HA-001", "CD1", "CD2",
+    for expected in ("Die Aerzte", "Ein Album (Deluxe)", "HA-001", "CD1", "CD2",
                      "Zweite.", "Neuigkeit", "Samplerate (kHz): 44.1"):
         assert expected in text, expected
 

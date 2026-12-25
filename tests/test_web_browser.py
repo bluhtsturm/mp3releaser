@@ -25,15 +25,13 @@ CHECKER = ROOT / "tools" / "webcheck.py"
 
 
 def _webkit_available() -> bool:
-    try:
-        import gi
-
-        gi.require_version("WebKit", "6.0")
-        from gi.repository import WebKit
-
-        return WebKit is not None
-    except Exception:                       # noqa: BLE001
-        return False
+    """In einem Unterprozess gefragt: Im eigenen geladen, riss WebKit
+    gelegentlich die ganze Testsitzung mit in den Absturz."""
+    probe = subprocess.run(
+        [sys.executable, "-c",
+         "import gi; gi.require_version('WebKit', '6.0'); "
+         "from gi.repository import WebKit"], capture_output=True)
+    return probe.returncode == 0
 
 
 needs_browser = pytest.mark.skipif(
@@ -86,7 +84,7 @@ def test_page_works_in_a_real_browser_engine(served_tree):
     # aussagen, welche nicht, falls doch.
     failed = [line for line in output.splitlines() if "[FEHLER]" in line]
     assert not failed, "\n".join(failed) + "\n" + result.stderr[-2000:]
-    assert "25 von 25 Pruefungen bestanden" in output, output[-2000:]
+    assert "26 von 26 Pruefungen bestanden" in output, output[-2000:]
     assert "abgebrochen" not in output, output[-2000:]
     assert result.returncode == 0, output[-2000:]
 
@@ -96,6 +94,7 @@ def test_page_works_in_a_real_browser_engine(served_tree):
         "ohne Auswahl sind alle Aktionen gesperrt",
         "Gruppe „nicht verwendet“ ist eingeklappt",
         "Überlänge wird rot markiert",
+        "Umlaute zählen wie in der .nfo",
         "Umbenennungsplan erscheint im Dialog",
         "NFO im Raster, Rahmen ohne Luecke",
         "Ein Klick erstellt das Release",
