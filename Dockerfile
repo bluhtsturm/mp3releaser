@@ -39,6 +39,9 @@ ENV XDG_CONFIG_HOME="/config"
 # Was die Weboberflaeche als Standard speichert, liegt darueber - in einer
 # eigenen Datei im Volume /settings, beschreibbar fuer den Dienst.
 ENV RELEASER_SETTINGS="/settings/settings.toml"
+# Im selben Volume das Undo-Protokoll (/settings/mp3releaser/undo.json): Im
+# Container selbst waere es mit jedem Neubau weg.
+ENV XDG_STATE_HOME="/settings"
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \

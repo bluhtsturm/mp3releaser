@@ -1211,14 +1211,16 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         def _on_undo(self, *_args) -> None:
             entry = self.state.undo_candidate()
             if entry is None:
-                self.state.say("Nichts rückgängig zu machen.", Level.WARNING)
+                self.state.say(self.state.nothing_to_undo(), Level.WARNING)
                 self.refresh()
                 return
             from ..undo import detail
 
+            note = self.state.undo_note()
             _confirm(self, "Zurücknehmen",
-                     entry.describe() + "\n\n" + detail(entry),
-                     lambda: self.state.undo_last())
+                     entry.describe() + "\n\n" + detail(entry)
+                     + (f"\n\n{note}" if note else ""),
+                     lambda: self.state.undo_last(expected=entry.timestamp))
 
         @guarded
         def _on_copy_nfo(self, *_args) -> None:

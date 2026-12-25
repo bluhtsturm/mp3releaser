@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1070 tests
+python3 -m pytest tests -q          # 1090 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -989,7 +989,7 @@ whatever is set there and cannot be set in the interface (`[tags]`,
 (`docker compose run --rm cli …`) reads the same file.
 
 ```bash
-docker compose logs releaser | grep -E "Konfiguration|Einstellungen"
+docker compose logs releaser | grep -E "Konfiguration|Einstellungen|Undo"
 docker compose run --rm -T cli config                  # both files, merged
 docker compose exec releaser cat /settings/settings.toml
 docker compose exec releaser rm /settings/settings.toml  # reset
@@ -998,7 +998,8 @@ docker compose exec releaser rm /settings/settings.toml  # reset
 The settings file lives in a **named volume**, not in a folder next to the
 compose file: such a volume takes over owner and permissions of the image's
 folder when first mounted — the service does not run as root and may write
-there. `docker compose down -v` removes the volume and with it the settings.
+there. `docker compose down -v` removes the volume and with it the settings —
+and the undo log, which lives next to them since 0.28.7 (see [Undo](#undo)).
 
 The compose file mounts `config.toml` read-only at `/config`, and the image
 sets `XDG_CONFIG_HOME=/config`. Without it the defaults apply.
@@ -1338,6 +1339,27 @@ safety rules:
 The confirmation dialog (web, desktop, `releaser undo`) lists the files
 beforehand, with "(verändert – bleibt)" where it applies.
 
+**In the container**, `↶` survives a long break, a restart and a rebuild since
+0.28.7. Before, it only covered the running session, which ends after an hour
+without use. Two things make this work:
+
+* **The log lives in the `settings` volume**
+  (`/settings/mp3releaser/undo.json`), no longer in the container itself.
+* **The service recognises the browser** by a random number in a cookie
+  (`releaser_browser`, one year, extended by every visit). The log only holds
+  its fingerprint. So it remains true that nobody sees or undoes what someone
+  else did.
+
+Another browser, another device or another address of the same page
+(`localhost` instead of `127.0.0.1`) counts as someone else. For those cases
+there is the command line, which sees everything:
+`docker compose exec releaser python -m releaser undo --list`.
+
+**What is gone is skipped.** Finished releases rarely stay in the output
+folder. The newest one that was already gone used to block all older ones. `↶`
+(web and desktop) now takes the newest that is still there, and the dialog
+names what it skipped. The last 200 steps are kept, about 50 finished releases.
+
 **Where you end up.** Up to 0.28.1 the list jumped to the roots after every
 undo of a rename or move — the old path pointed nowhere, after all. Anyone
 bringing a finished release back from the output folder first had to click
@@ -1529,7 +1551,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 1070 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1090 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -1775,6 +1797,8 @@ runs in the log and a failed plan that logs nothing.
   Now every session remembers which entries it created itself, and in the
   service it may only see and undo those. On your own computer the shared log
   remains: there you should also be able to undo what the command line did.
+  Since 0.28.7, "its own" includes what the same browser did in an earlier
+  session.
 
   For the presentation this is a tangible case: the same function is harmless
   on your own computer and an intrusion in the shared service. The difference
@@ -2018,6 +2042,10 @@ that fails against the old state:
 * **AppImage tried with 0.28.5**: command line and desktop fine. Found: when
   switching back to "Felder", the list jumped to its end. Since 0.28.6 every
   tab opens the way it was left — same position, cursor in the same field.
+* **Container tried with 0.28.6**: eight releases in all formats to the output
+  folder and back, fine. Found: after a restart of the container, `↶` no longer
+  knew the earlier runs. 0.28.7 recognises the browser and keeps the log in the
+  volume (see [Undo](#undo)).
 
 ### What is open
 

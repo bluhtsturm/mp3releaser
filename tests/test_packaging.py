@@ -598,7 +598,21 @@ def test_container_has_a_writable_settings_file():
     service = compose["services"]["releaser"]["volumes"]
     cli = compose["services"]["cli"]["volumes"]
     assert f"settings:{folder}" in service              # beschreibbar
-    assert f"settings:{folder}:ro" in cli               # nur lesen
+    # Auch die Kommandozeile: Einstellungen liest sie nur, aber das
+    # Undo-Protokoll daneben schreibt sie
+    assert f"settings:{folder}" in cli
+
+
+def test_the_undo_journal_survives_a_rebuild():
+    """Es lag im Container selbst - mit jedem Neubau war es weg. Allein durch
+    das Image geloest: Wer seine docker-compose.yml angepasst hat, muss dort
+    nichts nachtragen."""
+    import re
+
+    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    state = re.search(r'ENV XDG_STATE_HOME="([^"]+)"', dockerfile).group(1)
+    settings = re.search(r'ENV RELEASER_SETTINGS="([^"]+)"', dockerfile).group(1)
+    assert Path(state) == Path(settings).parent
 
 
 def test_container_brings_a_current_pip():

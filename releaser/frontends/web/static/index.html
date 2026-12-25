@@ -254,6 +254,7 @@ const ICONS = { release: "♪", directory: "▸", audio: "·", companion: "≡",
                 cover: "▣", cue: "≡", other: "·" };
 let current = null;
 let pendingPlan = null;
+let pendingUndo = null;                // der Eintrag, den der Dialog zeigt
 
 async function call(url, body) {
   const options = { method: body === undefined ? "GET" : "POST",
@@ -802,13 +803,17 @@ document.getElementById("check").onclick = async () => {
 document.getElementById("undo").onclick = async () => {
   const data = await call("/api/undo");
   if (!data) return;
-  if (!data.entries.length) { note("warning", "Nichts rückgängig zu machen."); return; }
+  if (!data.entries.length) { note("warning", data.nothing); return; }
   const last = data.entries[data.entries.length - 1];
   // Zurückgenommen werden Umbenennungen wie auch geschriebene Tags
   showConfirm("Zurücknehmen",
     `${last.when}  ${last.release}  (${last.count} ${last.label || "Einträge"})`
-      + (last.detail ? "\n\n" + last.detail : ""),
+      + (last.detail ? "\n\n" + last.detail : "")
+      + (data.note ? "\n\n" + data.note : ""),
     "undo");
+  // Zurückgenommen wird, was hier steht - auch wenn ein anderer Tab
+  // inzwischen schneller war
+  pendingUndo = last.id;
 };
 
 document.getElementById("template").onchange = event => {
@@ -820,7 +825,7 @@ document.getElementById("planApply").onclick = () => {
   document.getElementById("plan").close();
   if (!pendingPlan) return;
   const url = pendingPlan === "undo" ? "/api/undo" : "/api/apply/" + pendingPlan;
-  call(url, {}).then(render);
+  call(url, pendingPlan === "undo" ? { entry: pendingUndo } : {}).then(render);
 };
 
 async function start() {

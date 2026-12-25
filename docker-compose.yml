@@ -35,6 +35,7 @@ services:
       # Volume, damit der Dienst schreiben darf und die Datei Neustart und
       # Neubau ueberlebt. Ansehen: docker compose exec releaser cat
       # /settings/settings.toml - zuruecksetzen: die Datei loeschen.
+      # Daneben liegt das Undo-Protokoll (mp3releaser/undo.json).
       - settings:/settings
     restart: unless-stopped
     # Der Dienst braucht keine besonderen Rechte.
@@ -57,8 +58,9 @@ services:
       - ./data/eingang:/data/eingang
       - ./data/ausgang:/data/ausgang
       - ./config:/config:ro
-      # dieselben gespeicherten Einstellungen wie die Oberflaeche
-      - settings:/settings:ro
+      # dieselben gespeicherten Einstellungen wie die Oberflaeche und
+      # dasselbe Undo-Protokoll - deshalb beschreibbar
+      - settings:/settings
     entrypoint: ["python", "-m", "releaser"]
     command: ["--help"]
 

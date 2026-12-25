@@ -1,3 +1,63 @@
+# Änderungen – 0.28.7: ↶ überdauert Pause, Neustart und Neubau des Containers
+
+Stand: 25.12.2026 · Version 0.28.6 → **0.28.7**
+
+0.28.6 im Container durchgespielt: acht Releases in den Ausgabeordner und
+zurück, in Ordnung. Nach einem Neustart aber sagte `↶` „Nichts rückgängig zu
+machen“, obwohl alle Läufe im Protokoll standen: Die Weboberfläche nahm nur
+zurück, was die *laufende Sitzung* getan hatte, und die endet mit dem Neustart
+– und nach einer Stunde Pause. Mit einem Neubau war auch das Protokoll weg.
+
+| | 0.28.6 | 0.28.7 |
+|---|---|---|
+| eine Stunde Pause | `↶` leer | geht weiter |
+| `docker compose restart` | `↶` leer, nur noch über die Kommandozeile | geht weiter |
+| Neubau (`up -d --build`) | Protokoll weg | geht weiter |
+| anderer Nutzer | sieht nichts davon | sieht nichts davon |
+
+## Änderung
+
+* **Der Browser bekommt eine Kennung** – eine Zufallszahl im Cookie
+  `releaser_browser` (ein Jahr, für Skripte unsichtbar). Das Protokoll merkt
+  sich zu jedem Lauf deren SHA-256-Fingerabdruck. Allen alles zu zeigen, wäre
+  einfacher gewesen, hätte aber zurückgebracht, was früher behoben wurde: dass
+  einer zurücknimmt, was ein anderer getan hat.
+* **Das Protokoll liegt im Volume `settings`**, neben den Einstellungen. Gelöst
+  im Image (`XDG_STATE_HOME`) – eine angepasste `docker-compose.yml` muss
+  nichts nachtragen. Dort ist nur die Kommandozeile (`cli`) jetzt auch
+  schreibend eingehängt, weil sie dasselbe Protokoll führt.
+* **Was nicht mehr da ist, wird übergangen** (Web und Desktop). Wer ein fertiges
+  Release aus dem Ausgabeordner wegbewegt hatte, dem stand es als neuester
+  Eintrag im Weg, und ältere waren nicht mehr erreichbar. Der Dialog nennt, was
+  übergangen wurde.
+* **Zurückgenommen wird genau, was der Dialog zeigt.** War ein zweites Fenster
+  schneller, geschieht nichts, und die Meldung sagt es.
+* Aufgehoben werden 200 statt 50 Schritte (ein fertiges Release sind vier).
+* Lässt sich das Protokoll nicht schreiben, steht das im Startprotokoll des
+  Dienstes und als Warnung nach dem Lauf. Vorher hieß es „Zurücknehmen mit ↶“,
+  und `↶` kannte nichts.
+* Nebenbei: Ein fremdes Cookie, das Pythons `SimpleCookie` nicht lesen mochte,
+  setzte die Sperre gegen Doppelklicks außer Kraft (unter `localhost` teilen
+  sich alle Dienste die Cookies). Gelesen wird jetzt wie in FastAPI selbst.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1070 | 1090 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_web.py`: Release erstellen, Dienst neu starten, mit demselben
+  Browser alles zurücknehmen – der Ordner ist wieder wie vorher; ein anderer
+  Browser sieht nichts. Ablauf der Sitzung, Eigenschaften des Cookies,
+  erfundene Kennungen, fremde Cookies.
+* `tests/test_uistate.py`, `tests/test_undo.py`: verschwundene Releases,
+  zweites Fenster, nicht schreibbares Protokoll.
+* `tests/test_packaging.py`: Protokoll und Einstellungen im selben Volume. Der
+  Test, der die Kommandozeile auf „nur lesen“ festlegte, ist angepasst.
+
+---
+
 # Änderungen – 0.28.6: Reiter öffnen sich, wie sie verlassen wurden
 
 Stand: 25.12.2026 · Version 0.28.5 → **0.28.6**

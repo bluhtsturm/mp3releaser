@@ -28,8 +28,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Iterable, Optional
 
-#: Mehr als das wird nicht aufgehoben - alte Eintraege verfallen.
-MAX_ENTRIES = 50
+#: Mehr als das wird nicht aufgehoben - alte Eintraege verfallen. Ein
+#: fertiges Release sind vier Eintraege.
+MAX_ENTRIES = 200
 JOURNAL_NAME = "undo.json"
 
 #: Lesen, aendern, schreiben - immer am Stueck. Der Webdienst bedient
@@ -79,6 +80,8 @@ class Entry:
     #: Datei -> SHA-256 des Inhalts beim Anlegen - bei erzeugten Dateien.
     #: Entfernt wird nur, was noch genau so aussieht.
     created: dict[str, str] = field(default_factory=dict)
+    #: im Dienst: wessen Lauf es war - siehe owner_of
+    owner: str = ""
 
     @property
     def when(self) -> str:
@@ -99,6 +102,8 @@ class Entry:
                 "tags": self.tags}
         if self.created:
             data["created"] = self.created
+        if self.owner:
+            data["owner"] = self.owner
         return data
 
     @classmethod
@@ -119,10 +124,52 @@ class Entry:
                          for path, values in tags.items()
                          if isinstance(values, dict)},
                    created={str(path): str(digest)
-                            for path, digest in created.items()})
+                            for path, digest in created.items()},
+                   owner=str(data.get("owner") or ""))
 
     def describe(self) -> str:
         return f"{self.when}  {self.release}  ({self.count} {self.kind.label})"
+
+
+def writable(path: Optional[Path] = None) -> bool:
+    """Laesst sich das Protokoll schreiben - auch, wenn es noch keins gibt?"""
+    target = path or journal_path()
+    if target.exists() and not target.is_file():
+        return False
+    folder = target.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    return folder.is_dir() and os.access(folder, os.W_OK)
+
+
+def owner_of(token: str) -> str:
+    """Womit das Protokoll einen Browser wiedererkennt.
+
+    Nur der Fingerabdruck der Kennung: Wer das Protokoll liest, kann sich
+    damit nicht fuer den Browser ausgeben.
+    """
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def claim(entry: Entry, owner: str = "", path: Optional[Path] = None) -> bool:
+    """Schreibt dazu, wem der Eintrag gehoert.
+
+    ``False`` heisst: Er steht nicht im Protokoll, weil es sich nicht
+    schreiben liess - dann laesst sich dieser Schritt nicht zuruecknehmen.
+    """
+    with _LOCK:
+        entries = load(path)
+        found = [e for e in entries if e.timestamp == entry.timestamp]
+        if not found:
+            return False
+        if owner:
+            for item in found:
+                item.owner = owner
+            try:
+                save(entries, path)
+            except OSError:
+                return False
+    return True
 
 
 def load(path: Optional[Path] = None) -> list[Entry]:
@@ -345,6 +392,32 @@ def release_place(entry: Entry) -> Optional[tuple[Path, Path]]:
         if parent.name == entry.release:
             return parent, parent
     return None
+
+
+def still_there(entries: list[Entry]) -> list[Entry]:
+    """Die Eintraege, von deren Dateien noch etwas da ist.
+
+    Fertige Releases bleiben selten im Ausgabeordner: Jemand schiebt sie
+    weiter oder loescht sie. Ein solcher Eintrag laesst sich nie mehr
+    zuruecknehmen - und stand als neuester allen aelteren im Weg.
+
+    Ein Eintrag nennt die Pfade von damals; spaetere Laeufe haben die Dateien
+    weiterbewegt. Gesucht wird deshalb, wo sie heute laegen, nicht unter dem
+    alten Pfad - dort kann laengst ein anderes Release liegen.
+    """
+    later: list[tuple[str, str]] = []
+    alive: list[Entry] = []
+    for entry in reversed(entries):
+        if entry.moves:
+            targets = [_forward(Path(dst), entry.moves[index + 1:])
+                       for index, (_src, dst) in enumerate(entry.moves)]
+        else:
+            targets = [Path(file) for file in (*entry.tags, *entry.created)]
+        if any(_forward(target, later).exists() for target in targets):
+            alive.append(entry)
+        later = entry.moves + later
+    alive.reverse()
+    return alive
 
 
 def check(entry: Entry) -> list[str]:

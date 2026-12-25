@@ -124,9 +124,11 @@ class AppState:
     messages: list[Message] = field(default_factory=list)
 
     #: "global" - jeder Eintrag im Protokoll ist zuruecknehmbar (eine Person
-    #: am eigenen Rechner). "session" - nur, was diese Sitzung selbst getan
-    #: hat (ein Dienst, den mehrere benutzen).
+    #: am eigenen Rechner). "session" - nur, was diese Sitzung oder frueher
+    #: derselbe Browser getan hat (ein Dienst, den mehrere benutzen).
     undo_scope: str = "global"
+    #: woran das Protokoll den Browser erkennt - siehe undo.owner_of
+    undo_owner: str = ""
     #: Zeitstempel der Protokolleintraege, die diese Sitzung angelegt hat
     own_entries: list[float] = field(default_factory=list)
     #: wird nach jeder Zustandsänderung gerufen - die Oberfläche zeichnet neu
@@ -602,35 +604,88 @@ class AppState:
     # ------------------------------------------------------- Rückgängig
 
     def _remember(self, entry) -> None:
-        if entry is not None:
-            self.own_entries.append(entry.timestamp)
+        from . import undo
 
-    def undo_entries(self) -> list:
-        """Was diese Sitzung zuruecknehmen darf.
+        if entry is None:
+            return
+        self.own_entries.append(entry.timestamp)
+        if not undo.claim(entry, self.undo_owner):
+            self.say("Das Undo-Protokoll lässt sich nicht schreiben - dieser "
+                     "Schritt kann nicht zurückgenommen werden.", Level.WARNING)
+
+    def _undo_journal(self) -> list:
+        """Alle Eintraege, die diese Sitzung sehen darf.
 
         Im Dienst nur die eigenen Laeufe - sonst saehe jeder Nutzer, was die
-        anderen umbenannt haben, und koennte es zuruecknehmen.
+        anderen umbenannt haben, und koennte es zuruecknehmen. Eigen ist, was
+        diese Sitzung oder frueher derselbe Browser getan hat: Eine Sitzung
+        endet nach einer Stunde Pause und mit jedem Neustart des Dienstes.
         """
         from . import undo
 
         entries = undo.load()
         if self.undo_scope == "session":
-            entries = [e for e in entries if e.timestamp in self.own_entries]
+            entries = [e for e in entries
+                       if e.timestamp in self.own_entries
+                       or (self.undo_owner and e.owner == self.undo_owner)]
         return entries
+
+    def undo_entries(self) -> list:
+        """Was sich zuruecknehmen laesst - das Neueste zuletzt.
+
+        Ohne Releases, die nicht mehr da sind (siehe ``undo_note``).
+        """
+        from . import undo
+
+        return undo.still_there(self._undo_journal())
+
+    def undo_note(self) -> str:
+        """Welche Releases ↶ übergeht: neuer als das, was dran ist, aber
+        nicht mehr dort, wo sie abgelegt wurden. Sonst leer."""
+        from .undo import Kind
+
+        candidate = self.undo_candidate()
+        after = candidate.timestamp if candidate is not None else float("-inf")
+        # Verschieben und Umbenennen tragen den fertigen Namen. Fehlen nur
+        # die erzeugten Dateien, ist das Release selbst ja noch da.
+        names = list(dict.fromkeys(
+            e.release for e in reversed(self._undo_journal())
+            if e.timestamp > after and e.kind in (Kind.MOVE, Kind.RENAME)))
+        if not names:
+            return ""
+        more = f" und {len(names) - 3} weitere" if len(names) > 3 else ""
+        return ("Übergangen, weil nicht mehr an seinem Platz: "
+                + ", ".join(names[:3]) + more)
+
+    def nothing_to_undo(self) -> str:
+        return " ".join(filter(None, ("Nichts rückgängig zu machen.",
+                                      self.undo_note())))
 
     def undo_candidate(self):
         """Der Eintrag, den ``undo_last`` zuruecknehmen wuerde."""
         entries = self.undo_entries()
         return entries[-1] if entries else None
 
-    def undo_last(self, force: bool = False) -> bool:
+    def undo_last(self, force: bool = False,
+                  expected: Optional[float] = None) -> bool:
         """Nimmt den letzten Schritt zurück: Verschieben, erzeugte Dateien,
-        Umbenennung oder Tags - und zeigt danach, wo das Release liegt."""
+        Umbenennung oder Tags - und zeigt danach, wo das Release liegt.
+
+        ``expected`` ist der Zeitstempel des Eintrags, den der
+        Bestätigungsdialog gezeigt hat. Ist inzwischen ein anderer dran - ein
+        zweites Fenster war schneller -, geschieht nichts.
+        """
         from . import undo
 
         entry = self.undo_candidate()
+        if expected is not None and (
+                entry is None or entry.timestamp != expected):
+            self.say("Inzwischen hat sich etwas geändert - bitte noch einmal "
+                     "auf ↶ klicken.", Level.WARNING)
+            self._changed()
+            return False
         if entry is None:
-            self.say("Nichts rückgängig zu machen.", Level.WARNING)
+            self.say(self.nothing_to_undo(), Level.WARNING)
             self._changed()
             return False
         if self._refuse_undo(entry):
