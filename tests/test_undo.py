@@ -709,7 +709,9 @@ def test_a_failed_write_keeps_the_old_journal(monkeypatch):
     undo.record([(Path("/c"), Path("/d"))], "Danach")   # scheitert leise
     monkeypatch.setattr(Path, "write_text", real_write)
     assert [e.release for e in undo.load()] == ["Vorher"]
-    assert [p.name for p in undo.journal_path().parent.iterdir()] == ["undo.json"]
+    # Die Sperrdatei liegt immer daneben - von der halben Datei ist nichts da
+    assert (sorted(p.name for p in undo.journal_path().parent.iterdir())
+            == ["undo.json", "undo.json.lock"])
 
 
 # ----------------------------------------------------- Besitzer, Verschwundenes

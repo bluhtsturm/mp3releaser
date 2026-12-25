@@ -218,6 +218,11 @@ def check_release(release: Release, root: str | Path,
 
     for sfv in (p for p in companions if p.suffix.lower() == ".sfv"):
         result = verify_sfv(sfv)
+        if result.empty:
+            report.add(Level.ERROR, "SFV enthält keine Prüfsummen", sfv.name)
+        for number, line in result.unreadable:
+            report.add(Level.ERROR, f"Zeile {number} im SFV ist unlesbar: "
+                       f"{line}", sfv.name)
         if result.missing:
             report.add(Level.ERROR,
                        f"{len(result.missing)} Datei(en) fehlen laut SFV",

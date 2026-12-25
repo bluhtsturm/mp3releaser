@@ -1,3 +1,111 @@
+# Änderungen – 0.28.8: Funde einer externen Durchsicht
+
+Stand: 25.12.2026 · Version 0.28.7 → **0.28.8**
+
+Eine externe Durchsicht von 0.28.7 meldete 27 Funde. Jeder ist an 0.28.7
+nachgestellt; **alle 27 sind echt und behoben**. Beim Beheben kamen fünf
+weitere dazu.
+
+## Dateien und Rücknahme
+
+| | 0.28.7 | 0.28.8 |
+|---|---|---|
+| **M01** Fehler nach einem Namenstausch (`01` ↔ `02`) | Das Zurückrollen überschrieb eine der Dateien – **Datei weg** | Hin- und Rückweg laufen über Zwischennamen; danach liegt alles, wo es lag |
+| **M02** `undo` nach einem Namenstausch | verweigert | nimmt zurück |
+| **M03** alter Name inzwischen vergeben | Release halb zurückbenannt | vorher geprüft, ganz oder gar nicht; überschrieben wird nie, auch nicht mit `--force` |
+| **M04** `releaser rename album`, danach `undo` aus einem anderen Ordner | traf dort gleichnamige Dateien | Das Protokoll enthält vollständige Pfade |
+| **M05** Verschieben zwischen zwei Laufwerken scheitert, während ein anderer Lauf denselben Namen belegt | löschte den Ordner **des anderen** | Kopiert wird in einen eigenen Zwischenordner, nur der wird aufgeräumt |
+| **M06** erzeugte Datei lässt sich beim Zurücknehmen nicht löschen | Eintrag weg, Datei bleibt für immer | Der Eintrag bleibt, ein neuer Versuch ist möglich |
+| **M07** Vorlage fehlt beim „Release erstellen“ | erst nach Taggen, Umbenennen und Aufräumen bemerkt | vorher gelesen, nichts geändert |
+| **M08** `.nfo` geschrieben, `.sfv` scheitert | halbe Begleitdateien, `↶` kannte sie nicht | Der vorige Stand kommt zurück, samt überschriebener und aufgeräumter Dateien |
+| **M23** CD-Ordner heißt wie das Release | Nach dem Umbenennen galt der CD-Ordner als Release | Das Protokoll kennt die Stufen Datei, CD, Release |
+| **M24** Dienst und Kommandozeile schreiben gleichzeitig | Ein Eintrag ging verloren | Sperre über Prozesse hinweg (`undo.json.lock`) |
+| **M25** Datei inzwischen durch eine andere Aufnahme ersetzt | bekam die Tags der alten | Das Protokoll erkennt die Audiodaten; `undo` verweigert, `--force` überspringt |
+
+## Tags
+
+| | 0.28.7 | 0.28.8 |
+|---|---|---|
+| **M09** `undo` bei `2020-03-14` und zwei Artists | `2020`, ein Artist | Die Felder kommen zurück, wie sie in der Datei standen |
+| **M10** `--no-totals` bei `TOTALTRACKS` | blieb stehen | wird mit ersetzt |
+| **M11** APEv2 neu angelegt, sonst nichts zu ändern | nicht in der Vorschau, nicht zurückzunehmen | Zeile `APEv2` im Plan, steht im Protokoll |
+| **M12** Titel ändern bei vorhandenem Lyrics3-Block | **Liedtext weg** | Der Block behält alles, was nicht geändert wird |
+| **M13** `undo` bei ID3 und APEv2 mit verschiedenen Werten | APEv2 bekam die Werte aus ID3 | je Block gesichert |
+| **M14** FLAC mit `DESCRIPTION` | nach jedem Lauf wieder „Kommentar entfernen“ | Der zweite Lauf findet nichts mehr |
+| **M22** „Release erstellen“ mit gewünschtem APEv2, Felder stimmen schon | kein APEv2 | wird angelegt |
+
+## Formate
+
+| | 0.28.7 | 0.28.8 |
+|---|---|---|
+| **M15** leeres oder abgeschnittenes `.sfv` | „0 ok“ und bestanden | nicht bestanden, mit Zeilennummer; auch in `check` |
+| **M16** fragmentierte `.m4a`, hinten beschädigt | „nur umgetaggt“ | fehlerhaft |
+| **M17** `Mix.CUE` | übergangen | gelesen |
+| **M18** CUE ohne Tracks | nahm die Audiodatei aus dem Release | gemeldet und übergangen |
+| **M19** CUE mit einem einzigen Track | umbenannt, Verweis kaputt | behandelt wie jedes CUE-Image |
+| **M20** `#01.flac` in der `.m3u` | galt als Kommentar | `./#01.flac` |
+| **M26** `東京-夜明け-GRP` in der Dupe-Prüfung | nie ein Treffer | wird gefunden; Umlaute zählen mit |
+| **M27** abgeschnittener letzter EC-3-Frame | zählte als ganzer | zählt nicht, mit Warnung |
+
+## Weboberfläche
+
+* **M21 – zwei Fenster, ein falsches Album.** Zwei Fenster desselben Browsers
+  teilen sich eine Sitzung. War im ersten noch „Tags schreiben“ für Album A
+  offen und im zweiten Album B geladen, schrieb die Bestätigung im ersten **auf
+  Album B**. Jetzt schickt der Dialog mit, welchen Plan er zeigt; passt er nicht
+  mehr, geschieht nichts, und die Meldung sagt es. Dasselbe gilt für
+  „Umbenennen“, „Release erstellen“, „Dateien erzeugen“ und die Eingabefelder.
+
+## Außerdem gefunden
+
+* `--id3v2 3` schrieb das Jahr in ein Feld, das es in ID3v2.3 nicht gibt
+  (`TDRC`); ältere Abspieler zeigten keines. Jetzt `TYER` und `TDAT`.
+* Beim Wechsel zwischen ID3v2.3 und 2.4 änderten sich Felder, die nicht im Plan
+  standen; `undo` stellt jetzt auch die Fassung wieder her.
+* Ein APEv2-Block von genau 131 Bytes wurde für ID3v1 gehalten: In `APETAGEX`
+  steht `TAG`.
+* Reichte der Platz im Ausgabeordner nicht, zeigte die Meldung eine
+  Python-Liste aller Dateien. Jetzt: Grund, erste Datei, Zahl der übrigen.
+* `↶` suchte bei vollem Protokoll (200 Schritte) sieben Sekunden nach dem
+  nächsten Eintrag, jetzt anderthalb.
+
+## Grenzen
+
+* **Einträge aus älteren Fassungen** lassen sich weiter zurücknehmen, wissen aber
+  nicht mehr als damals: Tags kommen zurück, wie die Vorschau sie zeigte, und eine
+  ausgetauschte Aufnahme fällt nicht auf. Einträge mit relativem Pfad nimmt nur
+  `--force` zurück.
+* **Cover und andere Angaben über 64 KB**, die „Vorhandene Tags entfernen“ löscht,
+  kommen nicht zurück. Die Vorschau warnt davor.
+* **Fragmentierte `.m4a` in einem `.sfv` mit Audio-CRC von 0.28.7 oder älter**:
+  Nach einem Umtaggen gelten sie als fehlerhaft, denn der alte Wert beschreibt
+  nur den ersten Block.
+* Wer die Audiodaten selbst ändert (etwa mit `mp3gain`), hat für das Protokoll
+  eine andere Aufnahme.
+* **Zwei Fenster** teilen sich weiterhin eine Sitzung. Nebeneinander an zwei
+  Releases arbeiten geht mit zwei Browsern oder einem privaten Fenster.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1090 | 1187 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_review_files.py`, `test_review_tags.py`, `test_review_formats.py`,
+  `test_review_workflows.py`: die Prüffälle der Durchsicht, dazu eigene. Gegen
+  0.28.7 schlagen sie fehl. M21 brauchte dort einen Browser und wurde meist
+  übersprungen; hier läuft er über die Schnittstelle.
+* `tests/test_undo.py`: Ein Test erwartete im Protokollordner genau eine Datei;
+  jetzt liegt die Sperrdatei daneben.
+* Einmalig, nicht im Projekt: 24 000 Umbenennungen mit einem Fehler an jeder
+  möglichen Stelle, 6192 Kombinationen von Tags, Formaten und Einstellungen, hin
+  und zurück – ohne Abweichung.
+* Im Container: Releases aus 0.28.7, Update auf 0.28.8, weitere dazu, alles
+  mit `↶` zurück; volles Ziellaufwerk; zwei Fenster. Der Desktop unter Xvfb.
+
+---
+
 # Änderungen – 0.28.7: ↶ überdauert Pause, Neustart und Neubau des Containers
 
 Stand: 25.12.2026 · Version 0.28.6 → **0.28.7**

@@ -23,7 +23,8 @@ from typing import Callable, Optional, Sequence
 from ..model import Release
 from ..naming import NamingProfile, format_plan as format_rename_plan
 from ..service import (RELEASE_DATE_FORMAT, BuildOptions, build,
-                       perform_rename, preview_rename, refresh_sizes, scan)
+                       perform_rename, preview_rename, read_template,
+                       refresh_sizes, scan)
 from ..tagwriter import TagProfile, apply_tags
 from ..tagwriter import format_plan as format_tag_plan
 from ..tagwriter import plan_tags
@@ -141,6 +142,10 @@ def _run(directory, template, naming, tags, console, strict,
                     "oder die Werte mit 'scan -o' als JSON bearbeiten.")
         return 1
 
+    # Bevor etwas geschrieben wird: Laesst sich die Vorlage lesen?
+    prepared = read_template(BuildOptions(template=template,
+                                          nfo=template is not None))
+
     # ---- Schritt 2: Tags ---------------------------------------------------
     console.say("\nSchritt 2 von 4: Tags")
     plan = plan_tags(release, tags)
@@ -190,7 +195,7 @@ def _run(directory, template, naming, tags, console, strict,
         console.say("\nNichts erzeugt.")
         return 0
 
-    outcome = build(release, root, options, naming)
+    outcome = build(release, root, options, naming, prepared)
     _show_warnings(console, outcome.warnings)
     console.say("")
     for path in outcome.created:

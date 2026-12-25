@@ -14,6 +14,13 @@ des Benutzers (``$XDG_STATE_HOME`` oder ``~/.local/state``).
 **Wie.** Die Rücknahme läuft in umgekehrter Reihenfolge und erst, nachdem
 geprüft wurde, dass jedes Ziel noch da ist und jeder Ursprung frei. Ein
 halbes Undo wäre schlimmer als keines.
+
+**Alte Protokolle** bleiben lesbar. Was erst neuere Fassungen festhalten,
+fehlt ihnen aber: Bis 0.28.7 standen Pfade so darin, wie sie auf der
+Kommandozeile angegeben waren - relativ, ohne den Ordner, in dem das war.
+Solche Einträge nimmt nur noch ``--force`` zurück. Und ohne Kennzeichen der
+Aufnahme (siehe :func:`replaced_files`) lässt sich nicht erkennen, ob unter
+dem Pfad inzwischen eine andere Datei liegt.
 """
 
 from __future__ import annotations
@@ -23,10 +30,16 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional, Sequence
+
+try:
+    import fcntl
+except ImportError:                             # pragma: no cover - Windows
+    fcntl = None
 
 #: Mehr als das wird nicht aufgehoben - alte Eintraege verfallen. Ein
 #: fertiges Release sind vier Eintraege.
@@ -37,7 +50,11 @@ JOURNAL_NAME = "undo.json"
 #: mehrere Sitzungen in Threads; zwei, die gleichzeitig ein Release
 #: erstellten, lasen dasselbe Protokoll und schrieben es nacheinander
 #: zurueck - die Eintraege der ersten waren dann weg.
-_LOCK = threading.RLock()
+_LOCK = threading.Lock()
+#: Dasselbe zwischen Prozessen (Dienst und Kommandozeile teilen sich im
+#: Container ein Protokoll) - siehe _locked. So lange wird gewartet; danach
+#: geht es ohne Sperre weiter, denn das Protokoll darf nichts aufhalten.
+LOCK_TIMEOUT = 10.0
 
 
 class UndoError(Exception):
@@ -77,9 +94,16 @@ class Entry:
     moves: list[tuple[str, str]] = field(default_factory=list)
     #: Datei -> Feld -> vorheriger Wert - beim Taggen
     tags: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Datei -> die geaenderten Tags, wie sie in der Datei standen (siehe
+    #: tagstate). ``tags`` hat nur, was die Vorschau zeigt.
+    states: dict[str, dict] = field(default_factory=dict)
     #: Datei -> SHA-256 des Inhalts beim Anlegen - bei erzeugten Dateien.
     #: Entfernt wird nur, was noch genau so aussieht.
     created: dict[str, str] = field(default_factory=dict)
+    #: wie viele ``moves`` jeweils eine Stufe bilden: erst die Dateien, dann
+    #: die CD-Ordner, dann der Releaseordner. Innerhalb einer Stufe geschah
+    #: alles gleichzeitig - nur so ist ein Namenstausch zu verstehen.
+    stages: list[int] = field(default_factory=list)
     #: im Dienst: wessen Lauf es war - siehe owner_of
     owner: str = ""
 
@@ -102,6 +126,10 @@ class Entry:
                 "tags": self.tags}
         if self.created:
             data["created"] = self.created
+        if self.states:
+            data["states"] = self.states
+        if self.stages:
+            data["stages"] = self.stages
         if self.owner:
             data["owner"] = self.owner
         return data
@@ -125,10 +153,74 @@ class Entry:
                          if isinstance(values, dict)},
                    created={str(path): str(digest)
                             for path, digest in created.items()},
+                   states={str(path): dict(state) for path, state
+                           in (data.get("states") or {}).items()},
+                   stages=[int(n) for n in data.get("stages") or []],
                    owner=str(data.get("owner") or ""))
 
     def describe(self) -> str:
         return f"{self.when}  {self.release}  ({self.count} {self.kind.label})"
+
+
+    def steps(self) -> list[dict[Path, Path]]:
+        """Die Bewegungen Stufe fuer Stufe, vorher -> nachher.
+
+        Protokolle vor 0.28.8 nennen die Stufen nicht. Sie ergeben sich dort
+        aus der Tiefe der Pfade: Dateien liegen tiefer als ihr CD-Ordner,
+        der tiefer als der Releaseordner. Von hinten gelesen beginnt also
+        eine neue Stufe, wo es tiefer geht als bisher.
+        """
+        pairs = [(Path(src), Path(dst)) for src, dst in self.moves]
+        if self.stages and sum(self.stages) == len(pairs):
+            rest = iter(pairs)
+            return [dict(next(rest) for _ in range(n)) for n in self.stages]
+        stages: list[dict[Path, Path]] = []
+        deepest = 0
+        for src, dst in reversed(pairs):
+            if len(src.parts) > deepest:
+                deepest = len(src.parts)
+                stages.append({})
+            stages[-1][src] = dst
+        return stages[::-1]
+
+
+@contextmanager
+def _locked(path: Optional[Path]) -> Iterator[None]:
+    """Haelt das Protokoll fest, solange es gelesen, geaendert und geschrieben
+    wird - gegen andere Threads und gegen andere Prozesse.
+
+    Gesperrt wird eine eigene Datei daneben. Das Protokoll selbst taugt dazu
+    nicht: ``save`` ersetzt es, und eine Sperre haengt an der alten Datei.
+    """
+    with _LOCK:
+        handle = _acquire(path or journal_path())
+        try:
+            yield
+        finally:
+            if handle is not None:
+                os.close(handle)        # gibt die Sperre frei
+
+
+def _acquire(journal: Path) -> Optional[int]:
+    if fcntl is None:                           # pragma: no cover - Windows
+        return None
+    try:
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(journal.with_name(f"{journal.name}.lock"),
+                         os.O_RDWR | os.O_CREAT, 0o666)
+    except OSError:
+        return None
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                return handle
+            time.sleep(0.02)
+        except OSError:                 # Dateisystem ohne Sperren
+            return handle
 
 
 def writable(path: Optional[Path] = None) -> bool:
@@ -157,7 +249,7 @@ def claim(entry: Entry, owner: str = "", path: Optional[Path] = None) -> bool:
     ``False`` heisst: Er steht nicht im Protokoll, weil es sich nicht
     schreiben liess - dann laesst sich dieser Schritt nicht zuruecknehmen.
     """
-    with _LOCK:
+    with _locked(path):
         entries = load(path)
         found = [e for e in entries if e.timestamp == entry.timestamp]
         if not found:
@@ -215,8 +307,17 @@ def save(entries: Iterable[Entry], path: Optional[Path] = None) -> Path:
     return target
 
 
+def _absolute(path: Path | str) -> str:
+    """Der Pfad, wie er ins Protokoll kommt - unabhaengig vom Arbeitsordner.
+
+    "releaser rename album" stand als "album/..." darin. Zurueckgenommen aus
+    einem anderen Ordner, traf das dessen "album".
+    """
+    return str(Path(path).absolute())
+
+
 def _append(entry: Entry, path: Optional[Path]) -> Entry:
-    with _LOCK:
+    with _locked(path):
         try:
             save(load(path) + [entry], path)
         except OSError:
@@ -225,14 +326,41 @@ def _append(entry: Entry, path: Optional[Path]) -> Entry:
     return entry
 
 
+def amend(entry: Entry, path: Optional[Path] = None) -> None:
+    """Uebernimmt einen geaenderten Eintrag ins Protokoll.
+
+    Ist nichts mehr darin, was sich zuruecknehmen liesse, verschwindet er.
+    """
+    with _locked(path):
+        entries = load(path)
+        for index, known in enumerate(entries):
+            if known.timestamp == entry.timestamp:
+                # Der Besitzer kann inzwischen eingetragen sein (claim)
+                entry.owner = entry.owner or known.owner
+                entries[index:index + 1] = [entry] if entry.count else []
+                break
+        else:
+            return
+        try:
+            save(entries, path)
+        except OSError:
+            pass
+
+
 def record(moves: Iterable[tuple[Path, Path]], release: str,
-           path: Optional[Path] = None) -> Optional[Entry]:
-    """Haelt einen Umbenennungslauf fest. Ohne Bewegungen passiert nichts."""
-    pairs = [(str(src), str(dst)) for src, dst in moves if src != dst]
+           path: Optional[Path] = None,
+           stages: Sequence[int] = ()) -> Optional[Entry]:
+    """Haelt einen Umbenennungslauf fest. Ohne Bewegungen passiert nichts.
+
+    ``stages`` nennt, wie viele der Bewegungen jeweils zusammen geschahen.
+    """
+    pairs = [(_absolute(src), _absolute(dst)) for src, dst in moves
+             if src != dst]
     if not pairs:
         return None
     return _append(Entry(timestamp=time.time(), release=release,
-                         kind=Kind.RENAME, moves=pairs), path)
+                         kind=Kind.RENAME, moves=pairs,
+                         stages=list(stages)), path)
 
 
 def record_move(src: Path, dst: Path, release: str,
@@ -241,23 +369,28 @@ def record_move(src: Path, dst: Path, release: str,
     if Path(src) == Path(dst):
         return None
     return _append(Entry(timestamp=time.time(), release=release,
-                         kind=Kind.MOVE, moves=[(str(src), str(dst))]), path)
+                         kind=Kind.MOVE,
+                         moves=[(_absolute(src), _absolute(dst))]), path)
 
 
 def record_tags(previous: dict, release: str,
-                path: Optional[Path] = None) -> Optional[Entry]:
+                path: Optional[Path] = None,
+                states: Optional[dict[str, dict]] = None) -> Optional[Entry]:
     """Haelt die *vorherigen* Tagwerte fest, bevor geschrieben wird.
 
     ``previous`` bildet Dateipfad auf Feld und alten Wert ab. Nur geaenderte
     Felder gehoeren hinein - alles andere zurueckzuschreiben waere unnoetig
-    und wuerde Dateien anfassen, die niemand veraendert hat.
+    und wuerde Dateien anfassen, die niemand veraendert hat. ``states`` nennt
+    dazu je Datei, was wirklich darin stand (:func:`tagstate.capture`).
     """
-    cleaned = {str(file): dict(values) for file, values in previous.items()
+    cleaned = {_absolute(file): dict(values) for file, values in previous.items()
                if values}
     if not cleaned:
         return None
     return _append(Entry(timestamp=time.time(), release=release,
-                         kind=Kind.TAGS, tags=cleaned), path)
+                         kind=Kind.TAGS, tags=cleaned,
+                         states={_absolute(file): state for file, state
+                                 in (states or {}).items()}), path)
 
 
 def fingerprint(path: Path) -> str:
@@ -280,7 +413,7 @@ def record_created(files: Iterable[Path], release: str,
     created: dict[str, str] = {}
     for file in files:
         try:
-            created[str(file)] = fingerprint(Path(file))
+            created[_absolute(file)] = fingerprint(Path(file))
         except OSError:
             continue
     if not created:
@@ -344,19 +477,21 @@ def last(path: Optional[Path] = None) -> Optional[Entry]:
     return entries[-1] if entries else None
 
 
-def _forward(path: Path, moves: Iterable[tuple[str, str]]) -> Path:
+def _forward(path: Path, stages: Iterable[dict[Path, Path]]) -> Path:
     """Wo eine Datei heute liegt, wenn spaetere Umbenennungen sie mitgenommen haben.
 
     Eine Datei wird zuerst umbenannt, dann ihr CD-Ordner, dann das
     Wurzelverzeichnis. Der protokollierte Zielpfad der Datei zeigt deshalb auf
     einen Ordner, den es so nicht mehr gibt.
+
+    Je Stufe greift nur eine Bewegung: Haben a und b die Namen getauscht,
+    liegt a danach unter b - und nicht, nach beiden Bewegungen, wieder unter a.
     """
-    for src, dst in moves:
-        source, target = Path(src), Path(dst)
-        if path == source:
-            path = target
-        elif path.is_relative_to(source):
-            path = target / path.relative_to(source)
+    for stage in stages:
+        for place in (path, *path.parents):
+            if place in stage:
+                path = stage[place] / path.relative_to(place)
+                break
     return path
 
 
@@ -387,7 +522,7 @@ def release_place(entry: Entry) -> Optional[tuple[Path, Path]]:
         return Path(src), Path(dst)
     for src, dst in entry.moves:
         if Path(dst).name == entry.release:
-            return Path(src), _forward(Path(src), entry.moves)
+            return Path(src), _forward(Path(src), entry.steps())
     for parent in Path(entry.moves[0][0]).parents:
         if parent.name == entry.release:
             return parent, parent
@@ -405,46 +540,107 @@ def still_there(entries: list[Entry]) -> list[Entry]:
     weiterbewegt. Gesucht wird deshalb, wo sie heute laegen, nicht unter dem
     alten Pfad - dort kann laengst ein anderes Release liegen.
     """
-    later: list[tuple[str, str]] = []
+    later: list[dict[Path, Path]] = []
     alive: list[Entry] = []
     for entry in reversed(entries):
-        if entry.moves:
-            targets = [_forward(Path(dst), entry.moves[index + 1:])
-                       for index, (_src, dst) in enumerate(entry.moves)]
+        steps = entry.steps()
+        if steps:
+            targets = [_forward(dst, steps[index + 1:])
+                       for index, stage in enumerate(steps)
+                       for dst in stage.values()]
         else:
             targets = [Path(file) for file in (*entry.tags, *entry.created)]
-        if any(_forward(target, later).exists() for target in targets):
+        # Ein relativer Pfad (vor 0.28.8) sagt nicht, wo die Datei liegt -
+        # was zufaellig unter ihm zu finden ist, ist nicht gemeint
+        if any(target.is_absolute() and _forward(target, later).exists()
+               for target in targets):
             alive.append(entry)
-        later = entry.moves + later
+        later = steps + later
     alive.reverse()
     return alive
 
 
 def check(entry: Entry) -> list[str]:
     """Was einer Ruecknahme im Weg steht - leere Liste heisst: sie kann laufen."""
-    if entry.kind is Kind.TAGS:
-        return [f"nicht mehr vorhanden: {file}"
-                for file in entry.tags if not Path(file).is_file()]
+    blocking, missing = _problems(entry)
+    return blocking + missing
+
+
+def _problems(entry: Entry, replaced: Optional[list[Path]] = None
+              ) -> tuple[list[str], list[str]]:
+    """Was im Weg steht: was sie verhindert, und was ``force`` uebergeht.
+
+    ``replaced`` erspart es, dafuer jede Datei ein zweites Mal zu lesen.
+    """
     if entry.kind is Kind.CREATED:
         # Nichts haelt die Ruecknahme auf: Was fehlt, ist schon weg, und was
         # veraendert wurde, bleibt liegen (siehe changed_files). Sonst
         # blockierte eine von Hand ergaenzte .nfo die Ruecknahme von
         # Umbenennung und Tags dahinter.
+        return [], _relative(entry)
+    if entry.kind is Kind.TAGS:
+        if replaced is None:
+            replaced = replaced_files(entry)
+        return [], (_relative(entry)
+                    + [f"nicht mehr vorhanden: {file}"
+                       for file in entry.tags if not Path(file).is_file()]
+                    + [f"dort liegen inzwischen andere Audiodaten: {file}"
+                       for file in replaced])
+
+    from .naming import _same_entry
+
+    blocking: list[str] = []
+    missing = _relative(entry)
+    steps = entry.steps()
+    for index, stage in enumerate(steps):
+        # Bis diese Stufe dran ist, sind die spaeteren zurueckgenommen. Wo
+        # etwas *heute* liegt, sagt der Weg durch sie hindurch.
+        later = steps[index + 1:]
+        freed = set(stage.values())
+        for src, dst in stage.items():
+            location = _forward(dst, later)
+            if not location.exists():
+                missing.append(f"nicht mehr vorhanden: {location}")
+            # Der alte Name muss frei sein - oder von einer Datei belegt, die
+            # selbst gerade weicht (zwei haben ihre Namen getauscht)
+            origin = _forward(src, later)
+            if (src not in freed and os.path.lexists(origin)
+                    and not _same_entry(location, origin)):
+                blocking.append(f"Ursprung ist belegt: {origin}")
+    return blocking, missing
+
+
+def _relative(entry: Entry) -> list[str]:
+    """Eintraege vor 0.28.8 nennen Pfade so, wie sie angegeben waren."""
+    paths = [p for move in entry.moves for p in move]
+    if all(Path(p).is_absolute() for p in (*paths, *entry.tags, *entry.created)):
         return []
+    return ["ohne vollständigen Pfad protokolliert (Fassung vor 0.28.8) - nur "
+            "mit --force und nur aus dem Ordner, in dem das Kommando lief"]
 
-    problems: list[str] = []
-    for index, (src, dst) in enumerate(entry.moves):
-        location = _forward(Path(dst), entry.moves[index + 1:])
-        if not location.exists():
-            problems.append(f"nicht mehr vorhanden: {location}")
 
-    # Nur den letzten Schritt auf Belegung pruefen: die uebrigen Urspruenge
-    # entstehen erst, waehrend die Ruecknahme laeuft.
-    if entry.moves:
-        first_src, last_dst = Path(entry.moves[-1][0]), Path(entry.moves[-1][1])
-        if first_src.exists() and first_src != last_dst:
-            problems.append(f"Ursprung ist belegt: {first_src}")
-    return problems
+def replaced_files(entry: Entry) -> list[Path]:
+    """Getaggte Dateien, unter deren Pfad inzwischen eine andere Aufnahme liegt.
+
+    Verglichen werden die Audiodaten, nicht die Datei: Wer seitdem mit einem
+    anderen Programm nachgetaggt hat, darf trotzdem zurueck. In eine andere
+    Aufnahme gehoeren die alten Tags aber nicht.
+    """
+    from .checksums import audio_fingerprint
+    from .tagwriter import AUDIO_FIELD
+
+    replaced: list[Path] = []
+    for file, values in entry.tags.items():
+        target, known = Path(file), values.get(AUDIO_FIELD)
+        if not known or not target.is_file():
+            continue
+        try:
+            same = audio_fingerprint(target) == known
+        except OSError:
+            same = False
+        if not same:
+            replaced.append(target)
+    return replaced
 
 
 def undo(entry: Entry, path: Optional[Path] = None,
@@ -453,39 +649,59 @@ def undo(entry: Entry, path: Optional[Path] = None,
 
     Umgekehrte Reihenfolge: zuerst das Wurzelverzeichnis, dann die
     CD-Ordner, zuletzt die Dateien - genau andersherum als beim Umbenennen.
+    Scheitert ein Schritt, steht alles wieder da wie vor dem Versuch.
+
+    ``force`` nimmt zurueck, was noch da ist. Ueberschrieben wird auch damit
+    nichts.
     """
-    problems = check(entry)
-    if problems and not force:
-        raise UndoError("; ".join(problems))
+    replaced = replaced_files(entry)
+    blocking, missing = _problems(entry, replaced)
+    if blocking or (missing and not force):
+        raise UndoError("; ".join(blocking + missing))
 
     if entry.kind is Kind.TAGS:
-        done = _undo_tags(entry)
+        done = _undo_tags(entry, skip=replaced)
         _forget(entry, path)
         return done
     if entry.kind is Kind.CREATED:
-        done = _remove_created(entry)
+        done, failed = _remove_created(entry)
+        if failed:
+            # Der Eintrag bleibt, aber nur mit dem, was noch zu tun ist
+            entry.created = {file: digest for file, digest
+                             in entry.created.items() if file in failed}
+            amend(entry, path)
+            raise UndoError(
+                "nicht entfernt: "
+                + "; ".join(f"{Path(file).name} ({reason})"
+                            for file, reason in failed.items())
+                + " - lässt sich erneut versuchen")
         _forget(entry, path)
         return done
 
+    from .naming import rename_stages
     from .output import move_path
 
-    done: list[tuple[Path, Path]] = []
-    for src, dst in reversed(entry.moves):
-        origin, target = Path(src), Path(dst)
-        if not target.exists():
-            continue
-        origin.parent.mkdir(parents=True, exist_ok=True)
-        # Ein Verschieben kann ueber Dateisystemgrenzen gegangen sein (zwei
-        # Volumes im Container) - dann geht der Rueckweg nur per Kopie.
-        move_path(target, origin)
-        done.append((target, origin))
+    steps = entry.steps()
+    back = [[(dst, src) for src, dst in stage.items()
+             if _forward(dst, steps[index + 1:]).exists()]
+            for index, stage in enumerate(steps)]
+    back.reverse()
+    if entry.kind is Kind.MOVE:
+        for stage in back:
+            for target, origin in stage:
+                origin.parent.mkdir(parents=True, exist_ok=True)
+                # Kann ueber Dateisystemgrenzen gegangen sein (zwei Volumes im
+                # Container) - dann geht der Rueckweg nur per Kopie.
+                move_path(target, origin)
+    else:
+        rename_stages(back)
 
     _forget(entry, path)
-    return done
+    return [pair for stage in back for pair in stage]
 
 
 def _forget(entry: Entry, path: Optional[Path]) -> None:
-    with _LOCK:
+    with _locked(path):
         remaining = [e for e in load(path) if e.timestamp != entry.timestamp]
         try:
             save(remaining, path)
@@ -493,28 +709,36 @@ def _forget(entry: Entry, path: Optional[Path]) -> None:
             pass
 
 
-def _remove_created(entry: Entry) -> list[tuple[Path, Path]]:
+def _remove_created(entry: Entry) -> tuple[list[tuple[Path, Path]],
+                                           dict[str, str]]:
     """Entfernt die erzeugten Dateien, die noch so aussehen wie angelegt.
 
-    Zurueckgegeben wird (Datei, Datei) je entfernter Datei. Fehlende und
-    veraenderte fehlen in der Liste - der Aufrufer erfaehrt sie ueber
+    Zurueckgegeben wird (Datei, Datei) je entfernter Datei, und was sich
+    nicht entfernen liess, mit dem Grund. Fehlende und veraenderte stehen in
+    keiner der beiden Listen - der Aufrufer erfaehrt sie ueber
     :func:`changed_files`, bevor er zuruecknimmt.
     """
     done: list[tuple[Path, Path]] = []
+    failed: dict[str, str] = {}
     for file, digest in entry.created.items():
         target = Path(file)
         try:
             if not target.is_file() or fingerprint(target) != digest:
                 continue
             target.unlink()
-        except OSError:
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            failed[file] = exc.strerror or str(exc)
             continue
         done.append((target, target))
-    return done
+    return done, failed
 
 
-def _undo_tags(entry: Entry) -> list[tuple[Path, Path]]:
-    """Schreibt die alten Werte zurueck.
+def _undo_tags(entry: Entry,
+               skip: Sequence[Path] = ()) -> list[tuple[Path, Path]]:
+    """Schreibt die alten Werte zurueck - in die Dateien, die noch da sind,
+    ohne die in ``skip``.
 
     Zurueckgegeben wird (Datei, Datei) je wiederhergestellter Datei - so hat
     der Aufrufer dieselbe Form wie beim Umbenennen.
@@ -524,8 +748,8 @@ def _undo_tags(entry: Entry) -> list[tuple[Path, Path]]:
     done: list[tuple[Path, Path]] = []
     for file, values in entry.tags.items():
         target = Path(file)
-        if not target.is_file():
+        if not target.is_file() or target in skip:
             continue
-        if write_values(target, values):
+        if write_values(target, values, state=entry.states.get(file)):
             done.append((target, target))
     return done

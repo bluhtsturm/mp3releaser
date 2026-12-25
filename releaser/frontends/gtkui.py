@@ -1276,7 +1276,7 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                 return
             _confirm(self, "Tags schreiben",
                      format_tag_plan(plan, self.state.root),
-                     lambda: self.state.apply_tags())
+                     lambda: self.state.apply_tags(self.state.plan_id(plan)))
 
         @guarded
         def _on_rename(self, *_args) -> None:
@@ -1289,7 +1289,7 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                 _inform(self, "Umbenennen nicht möglich", text)
                 return
             def rename_then_hint():
-                if self.state.apply_rename():
+                if self.state.apply_rename(self.state.plan_id(plan)):
                     self.state.say("Umbenannt. Die Begleitdateien entstehen "
                                    "erst mit „Dateien erzeugen“.")
                     self.refresh()

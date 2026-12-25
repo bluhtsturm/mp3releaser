@@ -20,6 +20,7 @@ die Entscheidung bleibt beim Menschen.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -38,7 +39,6 @@ NOISE_WORDS: frozenset[str] = frozenset({
     "reissue", "remastered", "limited", "deluxe", "explicit", "read", "int",
 })
 
-_SEPARATORS = re.compile(r"[^a-z0-9]+")
 _YEAR = re.compile(r"^(19|20)\d{2}$")
 #: Gruppenkürzel steht konventionell hinter dem letzten Bindestrich.
 _GROUP = re.compile(r"-([A-Za-z0-9_]{2,})$")
@@ -63,9 +63,15 @@ def split_group(name: str) -> tuple[str, str]:
 def normalise(name: str) -> str:
     """Vergleichsform eines Releasenamens."""
     base, _group = split_group(name)
-    tokens = [t for t in _SEPARATORS.split(base.lower()) if t]
+    # Alle Schriften, nicht nur a-z: "東京-夜明け" blieb sonst leer und fehlte
+    # im Verzeichnis der vorhandenen Releases. NFKC, damit "ｱ" und "ア" oder
+    # ein zerlegter Umlaut aus macOS gleich sind.
+    base = unicodedata.normalize("NFKC", base).casefold()
+    tokens = "".join(c if c.isalnum() or unicodedata.category(c)[0] == "M"
+                     else " " for c in base).split()
     kept = [t for t in tokens if t not in NOISE_WORDS and not _YEAR.match(t)]
-    return "-".join(kept or tokens)
+    # Aus lauter Satzzeichen ("!!!") wird sonst nichts
+    return "-".join(kept or tokens) or base
 
 
 @dataclass

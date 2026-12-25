@@ -33,17 +33,26 @@ class PayloadBounds:
     start: int
     end: int
     notes: list[str] = field(default_factory=list)
+    #: Verteilt sich der Ton auf mehrere Stücke (fragmentiertes MP4): alle,
+    #: in Dateireihenfolge. ``start`` und ``end`` umfassen sie dann nur.
+    pieces: list[tuple[int, int]] = field(default_factory=list)
+
+    @property
+    def spans(self) -> list[tuple[int, int]]:
+        return self.pieces or [(self.start, self.end)]
 
     @property
     def length(self) -> int:
-        return max(0, self.end - self.start)
+        return sum(max(0, end - start) for start, end in self.spans)
 
 
-def crc32_file(path: str | Path, start: int = 0, end: int | None = None) -> int:
-    """CRC32 über einen Byte-Bereich der Datei (Standard: alles)."""
+def crc32_file(path: str | Path, start: int = 0, end: int | None = None,
+               crc: int = 0) -> int:
+    """CRC32 über einen Byte-Bereich der Datei (Standard: alles).
+
+    ``crc`` setzt eine schon begonnene Summe fort."""
     p = Path(path)
     end = p.stat().st_size if end is None else end
-    crc = 0
     with p.open("rb") as fh:
         fh.seek(start)
         remaining = max(0, end - start)
@@ -97,22 +106,29 @@ def _riff_data_chunk(fh: BinaryIO, size: int) -> tuple[int, int] | None:
     return None
 
 
-def _mp4_mdat(fh: BinaryIO, size: int) -> tuple[int, int] | None:
-    """Sucht die ``mdat``-Box eines MP4/M4A - dort liegen die Audiodaten.
+def _mp4_mdat(fh: BinaryIO, size: int) -> list[tuple[int, int]]:
+    """Sucht die ``mdat``-Boxen eines MP4/M4A - dort liegen die Audiodaten.
 
     Ohne das waere der "Audio-CRC" einer M4A-Datei mit dem Datei-CRC identisch,
     und die Unterscheidung zwischen beschaedigt und nur umgetaggt wuerde fuer
     AAC gar nicht funktionieren.
+
+    *Alle* Boxen: Ein fragmentiertes MP4 (Streaming-Dienste, ``-movflags
+    frag``) hat je Abschnitt eine. Frueher zaehlte nur die erste, und eine
+    dahinter beschaedigte Datei galt als "nur umgetaggt". Laesst sich die
+    Datei nicht bis zum Ende durchgehen, ist das Ergebnis leer - dann gilt der
+    CRC der ganzen Datei, und nichts wird behauptet.
     """
     fh.seek(0)
     if fh.read(8)[4:8] not in (b"ftyp", b"styp"):
-        return None
+        return []
+    found: list[tuple[int, int]] = []
     pos = 0
     while pos + 8 <= size:
         fh.seek(pos)
         header = fh.read(8)
         if len(header) < 8:
-            return None
+            return []
         box_size = int.from_bytes(header[:4], "big")
         name = header[4:8]
         payload = pos + 8
@@ -122,11 +138,11 @@ def _mp4_mdat(fh: BinaryIO, size: int) -> tuple[int, int] | None:
         elif box_size == 0:
             box_size = size - pos
         if box_size < 8:
-            return None
+            return []
         if name == b"mdat":
-            return payload, min(size, pos + box_size)
+            found.append((payload, min(size, pos + box_size)))
         pos += box_size
-    return None
+    return found
 
 
 def _flac_audio_start(fh: BinaryIO, start: int, size: int) -> int | None:
@@ -148,19 +164,28 @@ def _flac_audio_start(fh: BinaryIO, start: int, size: int) -> int | None:
     return None
 
 
+def is_id3v1(tail: bytes) -> bool:
+    """Sind die letzten 128 Bytes von ``tail`` ein ID3v1-Tag?
+
+    ``tail`` braucht die drei Bytes davor: Ein APEv2-Block von genau 131 Bytes
+    beginnt mit ``APETAGEX``, und dessen "TAG" steht dann an derselben Stelle.
+    """
+    return (len(tail) >= 128 and tail[-128:-125] == b"TAG"
+            and not (tail[-131:-128] == b"APE" and tail[-125:-123] == b"EX"))
+
+
 def _strip_trailing_tags(fh: BinaryIO, end: int, notes: list[str]) -> int:
     """Entfernt ID3v1, APEv2 und Lyrics3v2 vom Dateiende, in beliebiger Reihenfolge."""
     changed = True
     while changed and end > 0:
         changed = False
 
-        if end >= 128:
-            fh.seek(end - 128)
-            if fh.read(3) == b"TAG":
-                end -= 128
-                notes.append("ID3v1 entfernt")
-                changed = True
-                continue
+        fh.seek(max(0, end - 131))
+        if is_id3v1(fh.read(min(end, 131))):
+            end -= 128
+            notes.append("ID3v1 entfernt")
+            changed = True
+            continue
 
         if end >= 32:
             fh.seek(end - 32)
@@ -205,8 +230,9 @@ def audio_bounds(path: str | Path) -> PayloadBounds:
 
         mdat = _mp4_mdat(fh, size)
         if mdat:
-            notes.append("MP4-Container: mdat-Box verwendet")
-            return PayloadBounds(mdat[0], mdat[1], notes)
+            notes.append("MP4-Container: mdat-Box verwendet" if len(mdat) == 1
+                         else f"MP4-Container: {len(mdat)} mdat-Boxen verwendet")
+            return PayloadBounds(mdat[0][0], mdat[-1][1], notes, mdat)
 
         start = _id3v2_size(fh)
         if start:
@@ -240,7 +266,67 @@ def audio_bounds(path: str | Path) -> PayloadBounds:
 def audio_crc32(path: str | Path) -> tuple[int, PayloadBounds]:
     """CRC32 nur über die Audiodaten, ohne Tags und ohne WAV-Hülle."""
     bounds = audio_bounds(path)
-    return crc32_file(path, bounds.start, bounds.end), bounds
+    crc = 0
+    for start, end in bounds.spans:
+        crc = crc32_file(path, start, end, crc)
+    return crc, bounds
+
+
+#: So viel liest :func:`audio_fingerprint` an jeder der drei Stellen
+SAMPLE = 1 << 20
+
+
+def audio_fingerprint(path: str | Path) -> str:
+    """Woran sich eine Aufnahme wiedererkennen laesst, egal wie sie getaggt ist
+    und wo sie liegt: Laenge der Audiodaten und CRC32 ueber Anfang, Mitte und
+    Ende.
+
+    Nicht ueber alles: Es geht um "ist das noch dieselbe Aufnahme?", nicht um
+    Beschaedigungen, und ein FLAC-Album vom NAS ganz zu lesen dauert.
+    """
+    path = Path(path)
+    ogg = _ogg_audio(path)
+    if ogg is not None:
+        return ogg
+    bounds = audio_bounds(path)
+    crc = 0
+    for start, end in bounds.spans:
+        if end - start <= 3 * SAMPLE:
+            crc = crc32_file(path, start, end, crc)
+            continue
+        middle = (start + end - SAMPLE) // 2
+        for part in (start, middle, end - SAMPLE):
+            crc = crc32_file(path, part, part + SAMPLE, crc)
+    return f"{bounds.length}-{crc:08x}"
+
+
+def _ogg_audio(path: Path) -> str | None:
+    """Dasselbe fuer Ogg Vorbis und Opus.
+
+    Dort stehen die Tags in den ersten Paketen mitten im Datenstrom, und
+    laengere Tags verschieben die Seitennummern bis zum Ende der Datei. Es
+    zaehlt deshalb der Inhalt der Seiten nach den Kopfpaketen, nicht die
+    Seitenkoepfe.
+    """
+    crc = length = 0
+    headers: int | None = None          # noch ausstehende Kopfpakete
+    with path.open("rb") as fh:
+        while len(head := fh.read(27)) == 27 and head[:4] == b"OggS":
+            lacing = fh.read(head[26])
+            body = fh.read(sum(lacing))
+            if headers is None:
+                headers = (3 if body[1:7] == b"vorbis"
+                           else 2 if body[:8] == b"OpusHead" else None)
+                if headers is None:
+                    return None
+            if headers > 0:
+                # Ein Paket endet mit einem Abschnitt unter 255 Bytes; die
+                # Kopfpakete enden laut Spezifikation auch ihre Seite
+                headers -= sum(1 for piece in lacing if piece < 255)
+                continue
+            crc = zlib.crc32(body, crc)
+            length += len(body)
+    return None if headers is None else f"{length}-{crc:08x}"
 
 
 def format_crc(crc: int, uppercase: bool = True) -> str:

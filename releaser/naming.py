@@ -23,6 +23,8 @@ eine eigene Schreibweise, teilen sich aber die Kette.
 
 from __future__ import annotations
 
+import errno
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace as dc_replace
@@ -600,14 +602,10 @@ def plan_rename(release: Release, root: str | Path,
     root = Path(root)
     plan = RenamePlan()
 
-    # Ein CUE-Image (mehrere Tracks, eine Datei) behaelt seinen Namen: Das CUE
-    # verweist mit "FILE" darauf. Umbenannt passte es nicht mehr und wuerde
-    # beim naechsten Einlesen ignoriert. Frueher hiess das Image danach wie
-    # sein *erster* Track.
-    counts: dict[str, int] = {}
-    for track in release.tracks:
-        if track.path:
-            counts[track.path] = counts.get(track.path, 0) + 1
+    # Ein CUE-Image behaelt seinen Namen: Das CUE verweist mit "FILE" darauf.
+    # Umbenannt passte es nicht mehr und wuerde beim naechsten Einlesen
+    # ignoriert. Frueher hiess das Image danach wie sein *erster* Track.
+    images = release.images
 
     # --- Stufe 1: Dateien --------------------------------------------------
     per_directory: dict[Path, set[str]] = {}
@@ -618,7 +616,7 @@ def plan_rename(release: Release, root: str | Path,
                     f"Track {disc.number}-{track.no} hat keinen Dateipfad, übersprungen")
                 continue
             src = Path(track.path)
-            if counts.get(track.path, 0) > 1:
+            if track.path in images:
                 if not any(op.src == src for op in plan.ops):
                     plan.ops.append(RenameOp(src, src, "file"))
                     per_directory.setdefault(src.parent, set()).add(
@@ -745,59 +743,104 @@ def apply_plan(plan: RenamePlan, release: Optional[Release] = None,
     done: list[RenameOp] = []
     stages: list[dict[Path, Path]] = []
     new_root: Optional[Path] = None
-    token = uuid4().hex[:8]
-    #: [aktueller Pfad, Ursprungspfad] je verschobenem Eintrag - fuer das Rollback
-    moves: list[list[Path]] = []
-
-    try:
-        for kind in ("file", "disc", "root"):
-            stage = [op for op in plan.ops if op.kind == kind and op.changed]
-            if not stage:
-                continue
-            stage = [RenameOp(_remap(op.src, stages), _remap(op.dst, stages), op.kind)
-                     for op in stage]
-            stage = [op for op in stage if op.changed]
-            if not stage:
-                continue
-
-            for index, op in enumerate(stage):
-                tmp = op.src.parent / f".mp3releaser-{token}-{index}"
-                op.src.rename(tmp)
-                moves.append([tmp, op.src])
-            for entry, op in zip(moves[-len(stage):], stage):
-                op.dst.parent.mkdir(parents=True, exist_ok=True)
-                entry[0].rename(op.dst)
-                entry[0] = op.dst
-
-            mapping: dict[Path, Path] = {}
-            for op in stage:
-                mapping[op.src] = op.dst
-                done.append(op)
-                if op.kind == "root":
-                    new_root = op.dst
-            stages.append(mapping)
-    except OSError:
-        _rollback(moves)
-        raise
+    for kind in ("file", "disc", "root"):
+        stage = [RenameOp(_remap(op.src, stages), _remap(op.dst, stages), op.kind)
+                 for op in plan.ops if op.kind == kind and op.changed]
+        stage = [op for op in stage if op.changed]
+        if not stage:
+            continue
+        done += stage
+        if kind == "root":
+            new_root = stage[-1].dst
+        stages.append({op.src: op.dst for op in stage})
+    rename_stages([list(stage.items()) for stage in stages])
 
     if release is not None:
         _update_release_paths(release, stages, new_root)
     return done
 
 
-def _rollback(moves: list[list[Path]]) -> None:
+#: So heissen Dateien und Ordner, waehrend sie auf ihren neuen Namen warten
+TEMPORARY = ".mp3releaser-"
+
+
+def rename_stages(stages: Sequence[Sequence[tuple[Path, Path]]]) -> None:
+    """Benennt Stufe fuer Stufe um - ganz oder gar nicht.
+
+    Innerhalb einer Stufe gelten alle Paare gleichzeitig: Zwei Dateien duerfen
+    ihre Namen tauschen. Deshalb weichen erst alle auf Zwischennamen aus und
+    bekommen dann ihren neuen. Vorwaerts (:func:`apply_plan`) und rueckwaerts
+    (:mod:`releaser.undo`) laeuft das ueber dieselbe Funktion.
+
+    Scheitert ein Schritt, steht danach alles wieder unter dem alten Namen.
+    """
+    token = uuid4().hex[:8]
+    #: je Stufe: [wo es gerade liegt, wo es herkommt]
+    finished: list[list[list[Path]]] = []
+    try:
+        for stage in stages:
+            moved: list[list[Path]] = []
+            finished.append(moved)
+            for index, (src, _dst) in enumerate(stage):
+                waiting = src.parent / f"{TEMPORARY}{token}-{index}"
+                src.rename(waiting)
+                moved.append([waiting, src])
+            for entry, (_src, dst) in zip(moved, stage):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                _rename_free(entry[0], dst)
+                entry[0] = dst
+    except BaseException as exc:
+        stuck = _rollback(finished, token)
+        if stuck:
+            raise OSError(
+                f"{exc} - und nicht alles kam an seinen alten Platz zurück: "
+                + "; ".join(stuck)) from exc
+        raise
+
+
+def _rename_free(src: Path, dst: Path) -> None:
+    """Benennt um, aber nie auf einen Namen, den schon etwas anderes traegt.
+
+    ``rename`` ersetzt unter Linux eine vorhandene Datei ohne Rueckfrage.
+    """
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, "Ziel existiert bereits", str(dst))
+    src.rename(dst)
+
+
+def _rollback(finished: Sequence[Sequence[list[Path]]], token: str) -> list[str]:
     """Macht alle bereits ausgefuehrten Umbenennungen rueckgaengig.
 
     Ohne das bliebe bei einem Fehler ein halb umbenanntes Release zurueck -
     inklusive temporaerer Namen, die den naechsten Versuch blockieren.
+
+    Auch der Rueckweg geht ueber Zwischennamen: Hatten zwei Dateien ihre Namen
+    getauscht, war der alte Name der einen noch von der anderen belegt - das
+    Zurueckbenennen ersetzte sie, und ihr Inhalt war weg.
+
+    Rueckgabe: was nicht an seinen alten Platz zurueckkam, und wo es liegt.
     """
-    for current, original in reversed(moves):
-        if current != original and current.exists():
+    stuck: list[str] = []
+    for stage in reversed(finished):
+        for index, entry in enumerate(stage):
+            current = entry[0]
+            if current.name.startswith(f"{TEMPORARY}{token}"):
+                continue
+            waiting = current.parent / f"{TEMPORARY}{token}-z{index}"
+            try:
+                current.rename(waiting)
+                entry[0] = waiting
+            except OSError:
+                pass                    # faellt gleich beim Zuruecksetzen auf
+        for current, original in stage:
+            if current == original:
+                continue
             try:
                 original.parent.mkdir(parents=True, exist_ok=True)
-                current.rename(original)
-            except OSError:
-                pass
+                _rename_free(current, original)
+            except OSError as exc:
+                stuck.append(f"{original} liegt jetzt unter {current} ({exc})")
+    return stuck
 
 
 def _remap(path: Path, stages: Sequence[dict[Path, Path]]) -> Path:

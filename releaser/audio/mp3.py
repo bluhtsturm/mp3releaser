@@ -87,7 +87,10 @@ def _apply_id3(tags, info: AudioInfo) -> None:
             info.comment = str(frame.text[0]).strip()
             break
 
-    year = text("TDRC") or text("TYER") or text("TDRL")
+    year = text("TDRC") or text("TYER")
+    if not year and text("TDRL"):
+        year = text("TDRL")
+        info.borrowed.add("date")
     if year[:4].isdecimal():
         info.year = int(year[:4])
 

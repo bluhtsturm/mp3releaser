@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1090 tests
+python3 -m pytest tests -q          # 1187 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -75,6 +75,7 @@ releaser/
   playlist.py     one M3U per disc plus the super M3U
   naming.py       name patterns, rule chain, rename plan
   tagwriter.py    write tags, likewise as a plan
+  tagstate.py     save and restore tags exactly as they are in the file
   companions.py   find and clean up .nfo/.sfv/.m3u and cover images
   cue.py          read CUE sheets
   genres.py       ID3v1 genre list and mapping
@@ -185,7 +186,7 @@ whole scan (`--strict` aborts on purpose).
 | FLAC | mutagen (`FLAC`, Vorbis) | compression ratio for `#FlacC` from STREAMINFO vs. file size, encoder from the vendor string (`FLAC 1.4.3`) |
 | Ogg Vorbis | mutagen | tag mapping shared with FLAC |
 | Opus | mutagen | bitrate estimated from file size (Opus reports none) |
-| Musepack | mutagen | APEv2 tags — **untested**, ffmpeg cannot create MPC |
+| Musepack | mutagen | APEv2 tags — only tested on a synthetic file header, ffmpeg cannot create MPC |
 | AAC (`.m4a`) | mutagen | profile from the codec identifier, VBR from `stsz` |
 | ALAC (`.m4a`) | mutagen | lossless, therefore never VBR |
 | EAC3 (`.ec3`) | own bitstream parser | no tag container — see below |
@@ -275,6 +276,12 @@ reads "1 ok, 1 only retagged, 1 broken" and names the files:
 
 Without a recorded audio CRC this distinction is impossible — every deviation
 then counts as an error. That is deliberate: guessing would be worse.
+
+**Only what was checked can pass.** An empty SFV, or one with a truncated line,
+no longer passes since 0.28.8; `verify` names the line. Before, it ended with
+"0 ok" and success. For fragmented `.m4a` files (one data block per section) all
+blocks count towards the audio CRC — before, only the first did, and a file
+damaged behind it was reported as "only retagged".
 
 **One SFV per directory.** For multi-disc releases this automatically yields
 one per disc, with bare file names. Checkers expect the SFV next to the files
@@ -401,7 +408,10 @@ paths in the model are updated, only one mapping may apply *within* a stage
 **Rollback.** If a rename fails half-way, all renames already performed are
 reverted. Without that, a half-renamed release would be left behind, including
 temporary names that block the next attempt. The temporary names carry a
-random token so that leftovers do not interfere.
+random token so that leftovers do not interfere. Since 0.28.8 the way back also
+goes through temporary names, for the rollback as well as for `undo`: if two
+files had swapped names, renaming them straight back overwrote one of them.
+Both directions now share one function (`rename_stages`).
 
 **The "intro" rule.** The original prefixed files named `intro` with the
 artist to avoid duplicate names. If the pattern already contains `#Artist`,
@@ -431,7 +441,19 @@ separates number and total into fields of their own, MP4 uses tuples; the
 respective writer takes care of that.
 
 "Remove existing tags" (`--strip-tags`) removes them completely — ID3v2,
-ID3v1, APEv2 and Lyrics3v2 — also on files that had no tag at all.
+ID3v1, APEv2 and Lyrics3v2 — also on files that had no tag at all. The preview
+lists under "übrige" what disappears apart from the target fields.
+
+**The extra tag blocks are part of the plan too** (`ID3v1`, `APEv2`, `Lyrics3`):
+whether one is created, brought in line or removed. Up to 0.28.7 the preview
+only showed fields. If those were already right, "Release erstellen" skipped a
+requested APEv2 block, and `tag --apply` created it without `undo` knowing. Now
+exactly those files are written for which the plan names something.
+
+**Substitute fields.** Some programs write `totaltracks` instead of
+`tracktotal`; both belong to the same field and are replaced together.
+`DESCRIPTION`, however, is information of its own: if `COMMENT` is missing the
+scanner shows it, but writing tags leaves it alone.
 
 ### Repeatability
 
@@ -642,6 +664,11 @@ number of the *last* track ended up in it. A `FILE` with a Windows path
 when the image carries none — before, it was missing from the folder name and
 the `.nfo`.
 
+Since 0.28.8 the same applies to a CUE with a **single** track. Before, an image
+was recognised by several tracks pointing to the same file. `Mix.CUE` is now
+found as well, and a CUE without tracks is reported and skipped instead of
+taking the file out of the release.
+
 ## Compilations and split releases
 
 On a compilation (VA) or a split, the artists stand on their own per track —
@@ -722,6 +749,10 @@ Establishing this order was the tricky part: mutagen always appends ID3v1 at
 the very end, so the legacy formats have to be written first and ID3v1 appended
 last. In the first attempt, ID3v1 sat between Lyrics3 and APEv2 — and my own
 reader could no longer find the block.
+
+An existing block keeps whatever writing tags does not concern: the lyrics, the
+indications, fields of unknown programs. Up to 0.28.7 it was replaced by a new
+one. A damaged block is left as it is, and the plan says so.
 
 ## Three delivery forms
 
@@ -1310,11 +1341,31 @@ before. At the point every write has to pass through, nobody can bypass it any
 more. A single damaged entry in the log is skipped instead of making the whole
 log unreadable.
 
+**What comes back is what was in the file** — not what the preview shows of it.
+Up to 0.28.7 the two were the same, and after an undo `2020-03-14` had become
+`2020` and two artists one. `tagstate.py` now saves the affected fields in their
+original form, for MP3 per tag block. One exception: covers and other items
+above 64 KB removed by `--strip-tags` would be too large for the log; the
+preview warns about it.
+
+**A different recording does not get the old tags.** For every file the log
+records how to recognise its audio data (length, and a checksum of beginning,
+middle and end). If something else lies at that path by now, `undo` refuses, and
+`--force` skips the file. Having retagged it is fine.
+
 The undo runs in reverse order: first the root directory, then the disc
 folders, finally the files. That is also the reason for a pitfall I tripped
 over first: the logged path of a file points to the *old* folder name. The
 pre-check therefore has to work out where the file is today — checked naively,
-every file would be "no longer present".
+every file would be "no longer present". If one of the old names has been taken
+meanwhile, nothing happens, not even with `--force`. And if a step fails,
+everything is back where it was before the attempt.
+
+**Entries from older versions** still work, with three limits that cannot be
+fixed afterwards: tags come back the way the preview showed them. An exchanged
+recording goes unnoticed. And if a relative path was given on the command line
+(`releaser rename album`), the entry does not say in which folder that was —
+only `--force` undoes it, from that very folder.
 
 **Moving into the output folder** is logged as well, as its own entry
 ("1 Verschiebung(en) in den Ausgabeordner"). Undoing it brings the release
@@ -1551,7 +1602,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 1090 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1187 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -2046,10 +2097,16 @@ that fails against the old state:
   folder and back, fine. Found: after a restart of the container, `↶` no longer
   knew the earlier runs. 0.28.7 recognises the browser and keeps the log in the
   volume (see [Undo](#undo)).
+* **External review of 0.28.7** — 27 findings, each one reproduced, all real, all
+  fixed in 0.28.8. The list is in `CHANGE.md`. The most serious ones: swapping
+  names cost a file when the run was aborted or undone. When moving between two
+  drives, a failed run could delete another run's folder. And of two windows
+  sharing a session, one confirmed what the other had planned.
 
 ### What is open
 
-* **Musepack** is read and written but untested — ffmpeg cannot create MPC.
+* **Musepack** is read and written but only tested on a synthetic file header
+  — ffmpeg cannot create MPC.
 * **Atmos (JOC)** is only tested against synthetic sync frames; ffmpeg's EC-3
   encoder does not produce JOC.
 * **Three assumptions about the SKL engine** (see "Assumptions made") have not

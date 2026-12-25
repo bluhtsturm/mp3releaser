@@ -7,6 +7,7 @@ mutagen testbar.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -33,6 +34,10 @@ class Track:
     #: von Hand gesetzter Dateiname ohne Endung. Leer = aus dem Dateimuster.
     #: Steht am Ende, damit positionale Aufrufe gueltig bleiben.
     manual_stem: str = ""
+
+    #: Der Track stammt aus einem CUE, ``path`` ist das Image dazu - auch
+    #: dann, wenn es nur diesen einen Track enthaelt (Release.images)
+    from_cue: bool = False
 
 
 @dataclass
@@ -149,6 +154,20 @@ class Release:
     @property
     def tracks(self) -> list[Track]:
         return [t for d in self.discs for t in d.tracks]
+
+    @property
+    def images(self) -> frozenset[str]:
+        """Pfade der Dateien, die ein CUE beschreibt.
+
+        Sie behalten ihren Namen, denn das CUE verweist mit ``FILE`` darauf,
+        und bekommen nur Albumfelder als Tags. Frueher galt als Image, was
+        mehrere Tracks hat - ein CUE mit einem einzigen Track fiel durch und
+        passte nach dem Umbenennen nicht mehr.
+        """
+        paths = [t.path for t in self.tracks if t.path]
+        return frozenset(
+            {path for path, count in Counter(paths).items() if count > 1}
+            | {t.path for t in self.tracks if t.path and t.from_cue})
 
     @property
     def multi_disc(self) -> bool:

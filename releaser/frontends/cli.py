@@ -694,7 +694,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f", {len(result.failed)} fehlerhaft", end="")
     if result.missing:
         print(f", {len(result.missing)} fehlend", end="")
+    if result.unreadable:
+        print(f", {len(result.unreadable)} Zeile(n) unlesbar", end="")
     print()
+    if result.empty:
+        print("  x Das SFV enthält keine Prüfsummen - geprüft wurde nichts",
+              file=sys.stderr)
+    for number, line in result.unreadable:
+        print(f"  x Zeile {number} unlesbar: {line}", file=sys.stderr)
 
     for name in result.retagged:
         print(f"  ~ {name} (Audiodaten unverändert)", file=sys.stderr)

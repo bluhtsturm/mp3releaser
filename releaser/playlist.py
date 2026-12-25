@@ -83,7 +83,11 @@ def render_m3u(entries: Iterable[M3uEntry], extended: bool = True,
                windows_paths: bool = False) -> str:
     lines: list[str] = ["#EXTM3U"] if extended else []
     for entry in entries:
-        path = entry.path.replace("/", "\\") if windows_paths else entry.path
+        # Eine Zeile mit "#" am Anfang ist ein Kommentar - "#01.flac" fehlte
+        # beim Abspielen
+        path = f"./{entry.path}" if entry.path.startswith("#") else entry.path
+        if windows_paths:
+            path = path.replace("/", "\\")
         if extended:
             lines.append(f"#EXTINF:{int(round(entry.seconds))},{entry.label}")
         lines.append(path)

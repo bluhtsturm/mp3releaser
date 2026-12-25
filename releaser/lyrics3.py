@@ -20,7 +20,9 @@ in Fremdimplementierungen gern falsch gemacht.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
+
+from .checksums import is_id3v1
 
 BEGIN = b"LYRICSBEGIN"
 END = b"LYRICS200"
@@ -44,27 +46,59 @@ class Lyrics3Error(Exception):
     pass
 
 
-def build(values: dict[str, str], encoding: str = "cp437") -> bytes:
-    """Baut einen Lyrics3v2-Block aus den übergebenen Feldern."""
-    body = bytearray(BEGIN)
-    has_lyrics = bool(values.get("lyrics"))
+def build(values: dict[str, str], encoding: str = "cp437",
+          existing: Sequence[tuple[bytes, bytes]] = ()) -> bytes:
+    """Baut einen Lyrics3v2-Block aus den übergebenen Feldern.
 
-    for name in ORDER:
-        if name == "indications":
-            # Feld 1: Lyrics vorhanden, Feld 2: Zeitmarken (hier nie)
-            data = f"{int(has_lyrics)}0".encode(encoding)
-        else:
-            text = values.get(name, "")
-            if not text:
-                continue
-            data = text.encode(encoding, errors="replace")
+    ``existing`` sind die Felder eines vorhandenen Blocks (:func:`parse`).
+    Ersetzt werden nur die in ``values`` genannten, ein leerer Wert entfernt
+    das Feld. Alles andere - der Liedtext, Felder, die wir nicht kennen -
+    kommt Byte für Byte mit.
+    """
+    flags = next((data for code, data in existing if code == b"IND"), b"00")
+    # Als Liste, nicht als Zuordnung: Unbekannte Felder kommen auch doppelt vor
+    fields = [(code, data) for code, data in existing if code != b"IND"]
+    for name in ORDER[1:]:
+        if name not in values:
+            continue
+        code = FIELDS[name].encode("ascii")
+        data = values[name].encode(encoding, errors="replace")
         if len(data) > MAX_FIELD:
             raise Lyrics3Error(f"Feld {name} ist zu lang ({len(data)} Bytes)")
-        body += FIELDS[name].encode("ascii")
-        body += f"{len(data):05d}".encode("ascii")
-        body += data
+        place = next((i for i, field in enumerate(fields) if field[0] == code),
+                     len(fields))
+        fields[place:place + 1] = [(code, data)] if data else []
+        if name == "lyrics":
+            # Kennung 1: Lyrics vorhanden, Kennung 2: Zeitmarken (setzen wir
+            # nie, lassen sie aber stehen)
+            flags = (b"1" if data else b"0") + flags[1:]
 
+    body = bytearray(BEGIN)
+    for code, data in [(b"IND", flags), *fields]:
+        body += code + f"{len(data):05d}".encode("ascii") + data
     return bytes(body) + f"{len(body):06d}".encode("ascii") + END
+
+
+def parse(block: bytes) -> list[tuple[bytes, bytes]]:
+    """Zerlegt einen Block in (Kennung, Daten), in der Reihenfolge der Datei.
+
+    ``Lyrics3Error``, wenn er nicht aufgeht: Wer dann trotzdem schriebe,
+    verlöre, was hinter der kaputten Stelle steht.
+    """
+    body = block[len(BEGIN):-15]
+    fields: list[tuple[bytes, bytes]] = []
+    pos = 0
+    while pos < len(body):
+        code, digits = body[pos:pos + 3], body[pos + 3:pos + 8]
+        if len(digits) < 5 or not digits.isdigit():
+            raise Lyrics3Error(f"beschädigtes Feld an Position {pos}")
+        size = int(digits)
+        payload = body[pos + 8:pos + 8 + size]
+        if len(payload) < size:
+            raise Lyrics3Error(f"Feld {code!r} ist abgeschnitten")
+        fields.append((code, payload))
+        pos += 8 + size
+    return fields
 
 
 def find(data: bytes, end: Optional[int] = None) -> Optional[tuple[int, int]]:
@@ -115,7 +149,7 @@ def _block_end(data: bytes) -> int:
     """
     end = len(data)
     while True:
-        if end >= 128 and data[end - 128:end - 125] == b"TAG":
+        if is_id3v1(data[max(0, end - 131):end]):
             end -= 128
             continue
         ape = _ape_start(data, end)
@@ -125,25 +159,38 @@ def _block_end(data: bytes) -> int:
         return end
 
 
-def write(path: str | Path, values: dict[str, str],
-          encoding: str = "cp437") -> None:
-    """Schreibt einen Lyrics3v2-Block an die richtige Stelle.
+def block(path: str | Path) -> bytes:
+    """Der vorhandene Block, wie er in der Datei steht - leer, wenn keiner da
+    ist."""
+    data = Path(path).read_bytes()
+    found = find(data, _block_end(data))
+    return data[found[0]:found[1]] if found else b""
 
-    Ein vorhandener Block wird ersetzt. APEv2 und ID3v1 bleiben unangetastet
-    und behalten ihre Position am Dateiende.
+
+def replace(path: str | Path, new: bytes) -> None:
+    """Setzt ``new`` an die Stelle des Blocks - leer entfernt ihn.
+
+    APEv2 und ID3v1 bleiben unangetastet und behalten ihre Position am
+    Dateiende.
     """
     p = Path(path)
     data = p.read_bytes()
     cut = _block_end(data)
+    start, stop = find(data, cut) or (cut, cut)
+    if data[start:stop] != new:
+        p.write_bytes(data[:start] + new + data[stop:])
 
-    found = find(data, cut)
-    if found:
-        start, stop = found
-        data = data[:start] + data[stop:]
-        cut -= stop - start
 
-    block = build(values, encoding)
-    p.write_bytes(data[:cut] + block + data[cut:])
+def write(path: str | Path, values: dict[str, str],
+          encoding: str = "cp437") -> None:
+    """Schreibt Felder in den Lyrics3v2-Block, oder legt ihn an.
+
+    Ein vorhandener Block behält alles, was ``values`` nicht nennt. Früher
+    wurde er durch einen neuen ersetzt - ein Liedtext darin war danach weg.
+    Geht er nicht auf (``Lyrics3Error``), bleibt die Datei, wie sie ist.
+    """
+    present = block(path)
+    replace(path, build(values, encoding, parse(present) if present else ()))
 
 
 def read(path: str | Path, encoding: str = "cp437") -> dict[str, str]:

@@ -52,6 +52,12 @@ class AudioInfo:
     atmos: Optional[bool] = None
     object_count: Optional[int] = None
 
+    #: Felder, deren Wert aus einem anderen Tag stammt, das nur ersatzweise
+    #: gelesen wird: ``comment`` aus DESCRIPTION, ``date`` aus der
+    #: Veroeffentlichungszeit. Beide sind eigene Angaben; der Tag-Lauf laesst
+    #: sie stehen und behandelt das Feld selbst als leer.
+    borrowed: set[str] = field(default_factory=set)
+
     #: True, wenn das Format gar keine Tags tragen kann (roher EC-3-Stream)
     tagless: bool = False
     warnings: list[str] = field(default_factory=list)
@@ -148,7 +154,10 @@ def apply_vorbis_tags(tags, info: AudioInfo) -> None:
     info.album_artist = first("albumartist")
     info.album = first("album")
     info.genre = first("genre")
-    info.comment = first("comment") or first("description")
+    info.comment = first("comment")
+    if not info.comment and first("description"):
+        info.comment = first("description")
+        info.borrowed.add("comment")
     info.encoder = first("encoder") or first("encoded_by")
 
     date = first("date") or first("year")

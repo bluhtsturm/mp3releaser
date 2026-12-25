@@ -253,6 +253,11 @@ def _frame_header(data: bytes, offset: int) -> tuple[int, int, int, int]:
     return strmtyp, substreamid, (frmsiz + 1) * 2, numblks
 
 
+def _rest_unread(data: bytes, offset: int) -> str:
+    return (f"Frame ab Byte {offset} nicht lesbar - die letzten "
+            f"{len(data) - offset} Bytes zählen nicht mit")
+
+
 def analyse_stream(data: bytes, max_frames: int = 2000) -> StreamSummary:
     """Laeuft ueber die Syncframes und fasst die Substream-Struktur zusammen.
 
@@ -285,6 +290,7 @@ def analyse_stream(data: bytes, max_frames: int = 2000) -> StreamSummary:
             try:
                 sub = parse_syncframe(data, offset)
             except (AudioError, BitReaderError, KeyError, IndexError):
+                summary.warnings.append(_rest_unread(data, offset))
                 break
             strmtyp, substreamid = sub.strmtyp, sub.substreamid
             frame_bytes, numblks = sub.frame_bytes, sub.numblks
@@ -300,9 +306,17 @@ def analyse_stream(data: bytes, max_frames: int = 2000) -> StreamSummary:
                 strmtyp, substreamid, frame_bytes, numblks = _frame_header(
                     data, offset)
             except (AudioError, KeyError, IndexError):
+                summary.warnings.append(_rest_unread(data, offset))
                 break
 
         if frame_bytes <= 0:
+            break
+        if offset + frame_bytes > len(data):
+            # Zaehlte er mit, waere die Datei laut .nfo laenger, als sie
+            # spielt - und niemand saehe, dass ihr Ende fehlt
+            summary.warnings.append(
+                f"abgeschnitten: Dem letzten Frame ab Byte {offset} fehlen "
+                f"{offset + frame_bytes - len(data)} Bytes")
             break
         if strmtyp != STRMTYP_DEPENDENT and substreamid == 0:
             summary.frame_count += 1
@@ -310,6 +324,11 @@ def analyse_stream(data: bytes, max_frames: int = 2000) -> StreamSummary:
 
         offset += frame_bytes
         frames += 1
+
+    rest = data[offset:]
+    if 0 < len(rest) < 5 and SYNCWORD.startswith(rest[:2]):
+        # Nicht einmal der Kopf des letzten Frames ist vollstaendig
+        summary.warnings.append(_rest_unread(data, offset))
 
     summary.total_bytes = len(data)
     return summary
