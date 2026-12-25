@@ -1135,6 +1135,82 @@ def test_tag_undo_reloads_instead_of_discarding(release_dir):
 
 
 @needs_ffmpeg
+def test_tag_undo_without_a_loaded_release_loads_nothing(release_dir):
+    """Danach war der ganze Eingang eingelesen, als ein einziges Release."""
+    first = state_for(release_dir)
+    first.load("eingang/Artist-Album-2026-GRP")
+    first.set_field("artist", "Von Hand")
+    first.preview_tags()
+    first.apply_tags()
+
+    state = state_for(release_dir)
+    state.navigate("eingang")
+    assert not state.enabled()[Action.RELOAD]
+    assert state.reload() is False
+    assert state.undo_last() is True
+    assert state.release is None
+    assert state.listed_path == state.current_path == "eingang"
+    assert state.load("eingang/Artist-Album-2026-GRP")
+    assert state.release.artist == "Der Artist"
+
+
+@needs_ffmpeg
+def test_tag_undo_of_another_release_keeps_what_was_typed(release_dir):
+    import shutil
+    shutil.copytree(release_dir, release_dir.parent / "Anderes")
+    state = state_for(release_dir)
+    state.load("eingang/Anderes")
+    state.set_field("artist", "Von Hand")
+    state.preview_tags()
+    state.apply_tags()
+
+    state.load("eingang/Artist-Album-2026-GRP")
+    state.set_field("album", "Gerade getippt")
+    assert state.undo_last() is True
+    assert state.current_path == "eingang/Artist-Album-2026-GRP"
+    assert state.release.album == "Gerade getippt"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("output", [False, True], ids=["ohne Ausgabe", "mit"])
+def test_a_mounted_folder_is_not_a_release(release_dir, tmp_path, output):
+    """"Release erstellen" gab dem eingehängten Ordner selbst einen neuen
+    Namen - und allen Releases darin dieselben Angaben."""
+    mount = release_dir.parent
+    (tmp_path / "ausgang").mkdir()
+    state = AppState(source=MountedSource([
+        Mount("eingang", mount), Mount("ausgang", tmp_path / "ausgang")]))
+    state.build_options.nfo = False
+    if output:
+        assert state.set_output("ausgang")
+    assert state.load("eingang")                     # ansehen darf man ihn
+    before = {p: p.read_bytes() for p in mount.rglob("*") if p.is_file()}
+
+    assert state.produce() is None
+    assert "„eingang“ ist der eingehängte Ordner selbst" in state.last_message.text
+    assert state.preview_rename() is None
+    assert state.apply_rename(expected="egal") is False
+    assert {p: p.read_bytes() for p in mount.rglob("*") if p.is_file()} == before
+
+
+@needs_ffmpeg
+def test_a_mounted_folder_may_keep_its_name(release_dir):
+    """Ist genau ein Release eingehängt und heißt schon richtig, geht alles."""
+    first = state_for(release_dir)
+    first.load("eingang/Artist-Album-2026-GRP")
+    first.preview_rename()
+    assert first.apply_rename()
+    done = first.root
+
+    state = AppState(source=MountedSource([Mount("album", done)]),
+                     naming=first.naming)
+    state.build_options.nfo = False
+    assert state.load("album")
+    assert state.produce() is not None
+    assert len(list(done.glob("*.sfv"))) == 1
+
+
+@needs_ffmpeg
 def test_session_scope_only_offers_own_entries(release_dir):
     from releaser import undo
 

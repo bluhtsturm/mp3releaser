@@ -1198,6 +1198,10 @@ def test_undo_survives_a_restart(tree):
         again.post("/api/undo", json={"entry": entry["id"]})
     assert again.get("/api/undo").json()["entries"] == []
     assert sorted(p.name for p in (tree / "eingang").rglob("*")) == before
+    # Eingelesen war hier nichts, und dabei bleibt es: Nach dem letzten
+    # Schritt stand der ganze Eingang als ein Release da
+    state = again.get("/api/state").json()
+    assert (state["loaded"], state["current_path"]) == (False, "eingang")
 
 
 @needs_ffmpeg
