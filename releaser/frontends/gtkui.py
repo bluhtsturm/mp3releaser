@@ -25,6 +25,7 @@ Aufbau des Fensters::
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -974,6 +975,25 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             finally:
                 self._rebuilding = False
 
+        @contextmanager
+        def _form_stays(self):
+            """Für Eingaben, die beim Verlassen ihres Felds gelten.
+
+            Der Fokus ist dann schon unterwegs - beim Wechsel zum Reiter
+            „Felder“ in eine Zeile des Formulars. Würde es dabei neu gebaut,
+            suchte GTK den Weg zu einem Feld, das es nicht mehr gibt, und
+            das Programm stand für immer. Namen und Ausgabeordner ändern am
+            Aufbau nichts, höchstens an den Werten.
+            """
+            self._skip_form = True
+            try:
+                yield
+            finally:
+                self._skip_form = False
+            if self.state.release is not None:
+                for row in self.rows:
+                    row.show(field_text(self.state.release, row.view.spec))
+
         def _build_form_contents(self) -> None:
             self.rows = []
             while (child := self.form_box.get_first_child()) is not None:
@@ -1077,7 +1097,8 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
                        "file": self.state.naming.file_pattern,
                        "group": self.state.naming.group}[key]
             if value != current:
-                self.state.set_pattern(key, value)
+                with self._form_stays():
+                    self.state.set_pattern(key, value)
 
         @guarded
         def _on_case(self, dropdown, _param, key="case") -> None:
@@ -1092,7 +1113,8 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
         def _on_output(self, entry) -> None:
             value = entry.get_text().strip()
             if value != (self.state.output_path or ""):
-                self.state.set_output(value)
+                with self._form_stays():
+                    self.state.set_output(value)
                 # Was übernommen wurde, nicht was getippt war: Nach Enter
                 # bleibt der Cursor im Feld, und ein abgelehnter Ordner
                 # stand weiter da - beim Verlassen des Felds kam dieselbe
@@ -1113,7 +1135,8 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             shown = self.state.preview_names()["directory"]
             if shown is None or entry.get_text() == shown[1]:
                 return
-            self.state.set_literal_dirname(entry.get_text())
+            with self._form_stays():
+                self.state.set_literal_dirname(entry.get_text())
             # Was daraus geworden ist, nicht was getippt war
             entry.set_text(self.state.preview_names()["directory"][1])
 

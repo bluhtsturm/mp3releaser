@@ -1621,3 +1621,75 @@ def test_the_same_field_in_several_groups_stays_in_step(release_tree):
     assert "YEAR 2025 2025" in result.stdout
     assert "COUNT 7/" in result.stdout
     assert "DIR mein_name mein_name" in result.stdout
+
+
+@needs_gtk
+@needs_ffmpeg
+@pytest.mark.parametrize("source", ["dirname", "dir", "group", "output"])
+def test_switching_to_the_fields_tab_does_not_freeze(release_tree, source):
+    """Muster, Gruppe oder Ausgabeordner geändert, dann auf „Felder“ geklickt:
+    Das Formular wurde neu gebaut, während GTK den Fokus dorthin gab - und das
+    Programm stand in einer Endlosschleife."""
+    target = release_tree / "fertig"
+    target.mkdir()
+    result = run_in_display(f"""
+        import os, signal, sys; sys.path.insert(0, {str(ROOT)!r})
+        # Die Schleife läuft in GTK und meldet sich millionenfach: nach 20
+        # Sekunden ist Schluss, und die Meldungen bleiben nicht im Speicher
+        signal.alarm(20)
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+        import gi; gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, GLib, Gtk
+        from releaser.browse import Mount, MountedSource
+        from releaser.frontends.gtkui import ReleaserWindow
+        from releaser.uistate import AppState
+
+        source = {source!r}
+        state = AppState(source=MountedSource(
+            [Mount("eingang", {str(release_tree / 'eingang')!r}),
+             Mount("fertig", {str(target)!r})]))
+        state.load_template({str(release_tree / 'vorlage.skl')!r})
+        app = Gtk.Application(application_id="de.test.freeze",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+        def activate(a):
+            window = ReleaserWindow(a, state)
+            window.present()
+            state.load("eingang/Artist-Album-2026-GRP")
+            notebook = window.dirname_entry.get_ancestor(Gtk.Notebook)
+            entry = (window.dirname_entry if source == "dirname"
+                     else window.output_entry if source == "output"
+                     else window.pattern_entries[source])
+
+            def fields():
+                # Im Formular muss schon einmal der Cursor gestanden haben -
+                # dorthin gibt GTK den Fokus zurück
+                window.rows[1].entry.grab_focus()
+                notebook.set_current_page(1)
+                GLib.timeout_add(150, edit)
+
+            def edit():
+                entry.grab_focus()
+                entry.set_text("fertig" if source == "output" else "Neu")
+                GLib.timeout_add(150, back)
+
+            def back():
+                notebook.set_current_page(0)
+                GLib.timeout_add(150, done)
+
+            def done():
+                focus = window.get_focus()
+                print("FOCUS", focus is not None and focus.get_mapped())
+                print("TAKEN", state.output_path if source == "output"
+                      else state.naming.group if source == "group"
+                      else state.naming.dir_pattern)
+                a.quit()
+
+            GLib.timeout_add(400, fields)
+
+        app.connect("activate", activate)
+        raise SystemExit(app.run([]))
+    """)
+    assert result.returncode == 0, "steht oder abgebrochen"
+    assert "FOCUS True" in result.stdout
+    assert f"TAKEN {'fertig' if source == 'output' else 'Neu'}" in result.stdout

@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1065 Tests
+python3 -m pytest tests -q          # 1069 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -1531,7 +1531,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1065 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1069 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -2029,7 +2029,8 @@ gegen den alten Stand fehlschlägt:
   zeigte. Steht in CD1 und CD2 beide Male „Disc 1“ im Tag, wurden beide zu
   einer CD. Ein von Hand gesetzter Verzeichnisname galt auch für jedes
   weitere Release. Im Desktop stellte das Durchgehen mit Tab einen gerade
-  geänderten Artist wieder zurück. Ein einziger Symlink aus dem
+  geänderten Artist wieder zurück, und wer ein Muster oder den Ausgabeordner
+  änderte und dann auf „Felder“ klickte, dem fror das Programm ein. Ein einziger Symlink aus dem
   Einhängepunkt hinaus oder ein Dateiname in alter Kodierung machte im Web
   den ganzen Ordner unzugänglich.
 

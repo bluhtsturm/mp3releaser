@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1065 tests
+python3 -m pytest tests -q          # 1069 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -1529,7 +1529,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 1065 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1069 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -2010,7 +2010,9 @@ that fails against the old state:
   `2026`, of two artists one was left) without the preview showing it. If the
   tags in both CD1 and CD2 said "disc 1", the two became one disc. A directory
   name set by hand also applied to every further release. On the desktop,
-  tabbing through the form put a just-changed artist back. In the web, a
+  tabbing through the form put a just-changed artist back, and changing a
+  pattern or the output folder and then clicking "Felder" froze the program. In
+  the web, a
   single symlink leading out of the mount, or a file name in an old encoding,
   made the whole folder inaccessible.
 

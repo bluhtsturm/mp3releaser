@@ -25,6 +25,7 @@ nachgestellt, dann behoben:
 | **Tag-Schreiben überschrieb Felder, die schon stimmten** | Aus dem Datum `2026-03-14` wurde `2026`, von zwei Artists blieb der erste – in der Vorschau stand davon nichts, und `↶` brachte es nicht zurück | Geschrieben wird nur, was die Vorschau nennt. Bei „vorhandene Tags entfernen“ und für neu entstehende Zusatztags weiterhin alles |
 | **CD1 und CD2, in den Tags beide „Disc 1“** | Beide wurden zu einer CD mit doppelten Tracknummern, das Erzeugen der M3U brach ab | Widersprechen sich Ordner und Tags, gelten die Ordner, mit Hinweis. Erkannt werden auch „CD-1“, „CD1 - Titel“, „Disc 1 (Bonus)“ |
 | **Verzeichnisname von Hand galt für alle weiteren Releases** | Das nächste Release hieß wie das vorige, und „Als Standard“ machte den Namen zum Muster | Er gilt für dieses eine Release; danach wieder das Muster, das auch gespeichert wird |
+| **Desktop fror ein** | Muster, Gruppe oder Ausgabeordner geändert, dann auf den Reiter „Felder“ geklickt: Das Formular wurde neu gebaut, während GTK den Fokus dorthin gab – Endlosschleife, nur noch abzuschießen | Diese Eingaben ziehen im Formular nur die Werte nach, gebaut wird nichts |
 | **Desktop: Tab stellte die Eingabe zurück** | Artist steht in mehreren Gruppen. Wer nach der Änderung durch die zweite Zeile ging, schrieb deren alten Wert zurück | Alle Zeilen eines Felds ziehen mit; geschrieben wird nur, was jemand geändert hat |
 | **Desktop: Verzeichnisname galt nur nach Enter** | Tippen, dann „Release erstellen“ – und der Ordner hieß nach dem Muster | Gilt auch beim Verlassen des Felds, wie im Web |
 | **Web: ein Symlink aus dem Einhängepunkt hinaus** | Der ganze Ordner ließ sich nicht öffnen | Der Link bleibt unsichtbar, der Ordner geht auf |
@@ -51,7 +52,7 @@ Tag, und `↶` stellt „2026“ wieder her, nicht „2026-03-14“.
 
 | | vorher | nachher |
 |---|---|---|
-| Tests | 993 | 1065 |
+| Tests | 993 | 1069 |
 | Prüfungen in der echten Browser-Engine | 25 | 26 |
 | `pyflakes` | sauber | sauber |
 
