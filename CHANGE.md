@@ -1,3 +1,49 @@
+# Änderungen – 0.28.11: Relative Pfade auf der Kommandozeile
+
+Stand: 25.12.2026 · Version 0.28.10 → **0.28.11**
+
+Das AppImage 0.28.10 durchgespielt: elf Releases über Kommandozeile und
+Oberfläche auf ein zweites Laufwerk und zurück, dazu die Störfälle. In Ordnung
+bis auf Kleinigkeiten, alle ohne Datenverlust. Weboberfläche und Desktop
+arbeiten immer mit vollen Pfaden; dort war nur die Anzeige der Vorlage betroffen.
+
+| | 0.28.10 | 0.28.11 |
+|---|---|---|
+| `release album`, darin eine Verknüpfung mit vollem Pfad | zeigt nach dem Umbenennen ins Leere | zieht mit, wie bei `release /musik/album` |
+| `release .` im Ordner des Releases | bricht beim Umbenennen ab, Tags schon geschrieben | geht, auch mit `--output-dir ../fertig` |
+| Vorlage in der Bestätigung nach „Als Standard“ (AppImage) | `/tmp/.mount_…/standard.skl` | `standard.skl (mitgeliefert)` |
+
+## Änderung
+
+* **Beim Einlesen wird der Pfad des Releases voll ausgeschrieben**, ebenso der des
+  Ausgabeordners. `..` löst dabei das System auf; am Text gekürzt käme hinter
+  einer Verknüpfung ein anderer Ordner heraus.
+* **Verknüpfungen mit vollem Pfad ziehen auch dann mit**, wenn das Release über
+  einen verknüpften Ordner angegeben ist (`/home` → `/var/home`). Ihre
+  Schreibweise bleibt.
+* **Die mitgelieferte Vorlage erscheint so, wie sie gespeichert wird**, auch in der
+  Zeile `Vorlage: …` von `release`. Eigene Vorlagen stehen weiter mit vollem Pfad
+  da.
+* `release` nennt den Ordner am Ende (`Ordner: …`) jetzt immer mit vollem Pfad.
+
+Unverändert: Beim Verschieben in den Ausgabeordner ziehen Verknüpfungen mit
+vollem Pfad nicht mit. Nach `↶` stimmen sie wieder.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1200 | 1210 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_service.py`: `release` aus fünf verschiedenen Ordnern heraus, mit und
+  ohne Ausgabeordner, und zurück; `..` hinter einer Verknüpfung.
+* `tests/test_undo.py`: Verknüpfungen mit vollem Pfad, das Release voll, relativ
+  und über einen verknüpften Ordner angegeben.
+* `tests/test_gtkui.py`: Anzeige der Vorlage im AppImage und mit eigener Vorlage.
+
+---
+
 # Änderungen – 0.28.10: Verknüpfungen und Reste eines Absturzes
 
 Stand: 25.12.2026 · Version 0.28.9 → **0.28.10**

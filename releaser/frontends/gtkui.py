@@ -1531,12 +1531,14 @@ def _case_label(case: CharCase) -> str:
 
 def defaults_summary(state: AppState, target: Path) -> str:
     """Was gespeichert wurde - fuer die Bestaetigung nach dem Speichern."""
+    from ..service import template_label
+
     naming = state.default_naming
     prefix = naming.companion_prefix
     lines = [
         f"Gespeichert in {target}",
         "",
-        f"Vorlage              {state.template_path or '(keine)'}",
+        f"Vorlage              {template_label(state.template_path)}",
         f"Gruppe               {naming.group or '(keine)'}",
         f"Verzeichnis          {state.listed_path or '(Wurzel)'}",
         f"Ausgabeordner        {state.output_path or '(keiner)'}",

@@ -347,7 +347,7 @@ def cmd_release(args: argparse.Namespace) -> int:
     muss, und mit der gespeicherten Vorlage, wenn keine angegeben ist. Ein
     Umbenennungsplan mit Kollision bricht ab, bevor etwas geschrieben wird.
     """
-    from ..service import bundled_template, find_template
+    from ..service import bundled_template, find_template, template_label
 
     if not args.template:
         saved = args._config.get("build", "template")
@@ -357,7 +357,7 @@ def cmd_release(args: argparse.Namespace) -> int:
                   "mitgeliefert", file=sys.stderr)
             return 2
         args.template = str(found)
-        print(f"Vorlage: {found}", file=sys.stderr)
+        print(f"Vorlage: {template_label(found)}", file=sys.stderr)
     if args.output_dir is None:
         # Nur "release" nimmt den Ausgabeordner aus der Konfiguration: Wer mit
         # "build" bloss die .nfo neu erzeugt, will sein Release nicht

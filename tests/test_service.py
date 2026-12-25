@@ -849,3 +849,58 @@ def test_cli_release_without_any_template_is_an_error(tmp_path, monkeypatch,
     assert cli.main(["release", str(root)]) == 2
     assert "keine Vorlage" in capsys.readouterr().err
     assert root.is_dir()
+
+
+# ============================================================ Relative Pfade
+
+
+def test_full_path_follows_the_system_not_the_text(tmp_path, monkeypatch):
+    (tmp_path / "platte" / "musik" / "album").mkdir(parents=True)
+    (tmp_path / "platte" / "aus").mkdir()
+    (tmp_path / "kurz").symlink_to(tmp_path / "platte" / "musik")
+    (tmp_path / "platte" / "musik" / "link").symlink_to("album")
+    monkeypatch.chdir(tmp_path / "platte" / "musik" / "album")
+    music = tmp_path / "platte" / "musik"
+    assert service.full_path(".") == music / "album"
+    assert service.full_path("..") == music
+    assert service.full_path("../../aus") == tmp_path / "platte" / "aus"
+    # Am Text gekuerzt waere das tmp_path/aus
+    assert service.full_path(tmp_path / "kurz/../aus") == (
+        tmp_path / "platte" / "aus")
+    # Was als Verknuepfung angegeben ist, bleibt eine
+    assert service.full_path("../link") == music / "link"
+    assert service.full_path(tmp_path / "kurz") == tmp_path / "kurz"
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("where, what, out", [
+    (".", "{name}", None), ("{name}", ".", None),
+    ("{name}", ".", "../aus"), ("{name}/Scans", "..", "../../aus"),
+    ("aus", "../{name}/", "."),
+])
+def test_cli_release_with_relative_paths(tmp_path, monkeypatch, where, what,
+                                         out):
+    """"release ." brach beim Umbenennen ab, und "../aus" fuehrte durch den
+    Ordner, der gerade seinen Namen gewechselt hatte."""
+    from releaser import cli, undo
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    root = make_release(tmp_path)
+    (root / "Scans").mkdir()
+    (root / "Scans" / "back.jpg").write_bytes(b"back")
+    (root / "voll.txt").symlink_to(root / "Scans" / "back.jpg")
+    (tmp_path / "aus").mkdir()
+    before = {p.relative_to(tmp_path) for p in root.rglob("*")}
+    monkeypatch.chdir(tmp_path / where.format(name=root.name))
+    args = ["release", what.format(name=root.name)]
+    assert cli.main(args + (["--output-dir", out] if out else [])) == 0
+
+    parent = tmp_path / "aus" if out else tmp_path
+    target = parent / "Der_Artist-Das_Album-2026"
+    assert target.is_dir() and not root.exists()
+    if not out:
+        assert (target / "voll.txt").read_bytes() == b"back"
+    while (entry := undo.last()) is not None:
+        undo.undo(entry)
+    assert {p.relative_to(tmp_path) for p in root.rglob("*")} == before
+    assert (root / "voll.txt").read_bytes() == b"back"

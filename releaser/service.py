@@ -16,6 +16,7 @@ man ansehen kann, dann die Ausführung.
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import groupby
@@ -205,9 +206,25 @@ def build_options_from_config(config=None) -> "BuildOptions":
 
 
 def output_dir_setting(value) -> Optional[Path]:
-    """``[build] output_dir`` als Pfad; leer heisst: kein Ausgabeordner."""
+    """``[build] output_dir`` als voller Pfad; leer heisst: kein Ausgabeordner."""
     text = str(value or "").strip()
-    return Path(text).expanduser() if text else None
+    return full_path(Path(text).expanduser()) if text else None
+
+
+def full_path(path: str | Path) -> Path:
+    """Der volle Pfad, ohne ``..``.
+
+    Wird ein Ordner umbenannt, fuehrt ``album/../aus`` danach ins Leere, und
+    ``.`` laesst sich gar nicht erst umbenennen. Verknuepfungen bleiben stehen,
+    wie sie angegeben sind; nur was vor einem ``..`` liegt, muss das System
+    aufloesen - rein am Text gekuerzt, kaeme ein anderer Ordner heraus.
+    """
+    path = Path(path).absolute()
+    if ".." not in path.parts:
+        return path
+    if path.name == "..":
+        return path.resolve()
+    return path.parent.resolve() / path.name
 
 
 #: Name der mitgelieferten Standardvorlage
@@ -222,8 +239,6 @@ def bundled_template() -> Optional[Path]:
     Quelltext unter ``templates/``. Ohne Fund gibt es keine Voreinstellung -
     dann muss eine Vorlage gewaehlt werden, wie vorher auch.
     """
-    import os
-
     candidates = []
     appdir = os.environ.get("APPDIR")
     if appdir:
@@ -256,6 +271,14 @@ def template_setting(path: str | Path) -> str:
         except OSError:
             pass
     return str(path.absolute())
+
+
+def template_label(path: Optional[str | Path]) -> str:
+    """Wie eine Vorlage angezeigt wird - so, wie sie gespeichert wird."""
+    if path is None:
+        return "(keine)"
+    value = template_setting(path)
+    return value if Path(value).is_absolute() else f"{value} (mitgeliefert)"
 
 
 def find_template(value: str | Path) -> Optional[Path]:
@@ -330,10 +353,13 @@ class BuildOutcome:
 
 def scan(directory: str | Path, strict: bool = False,
          release_date_format: str = RELEASE_DATE_FORMAT) -> ScanOutcome:
-    """Verzeichnis einlesen. Der Audio-Layer wird erst hier geladen."""
+    """Verzeichnis einlesen. Der Audio-Layer wird erst hier geladen.
+
+    Ab hier gelten volle Pfade, siehe :func:`full_path`.
+    """
     from .audio import scan_directory
 
-    root = Path(directory)
+    root = full_path(directory)
     result = scan_directory(root, strict=strict)
     fill_release_date(result.release, result.origins, release_date_format)
     return ScanOutcome(release=result.release, root=root,
