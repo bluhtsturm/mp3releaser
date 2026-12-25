@@ -522,7 +522,67 @@ if GTK_AVAILABLE:  # pragma: no cover - braucht eine Grafikumgebung
             notebook.append_page(fields, Gtk.Label(label="Felder"))
             notebook.append_page(self._build_names(), Gtk.Label(label="Namen"))
             notebook.append_page(self._build_nfo(), Gtk.Label(label="NFO"))
+            # Je Reiter, wo der Cursor stand, als er verlassen wurde
+            self._page_focus: dict[int, Optional[tuple]] = {}
+            notebook.connect("switch-page", self._on_switch_page)
             return notebook
+
+        def _on_switch_page(self, notebook, page, number: int) -> None:
+            """Der Reiter öffnet sich so, wie er verlassen wurde.
+
+            Beim Klick auf einen Reiter reicht GTK den Fokus durch dessen
+            Felder und setzt ihn am Ende auf die letzte Gruppe - die Liste
+            sprang jedes Mal ans Ende. Deshalb scrollt sie während des
+            Wechsels nicht mit, und der Cursor kommt danach zurück.
+            """
+            leaving = notebook.get_current_page()
+            old, focus = notebook.get_nth_page(leaving), self.get_focus()
+            place = None
+            if focus is not None and old is not None and focus.is_ancestor(old):
+                bounds = None
+                if isinstance(focus, Gtk.Editable):
+                    # Die Markierung beginnt an ihrem anderen Ende, damit der
+                    # Cursor wieder auf derselben Seite steht
+                    cursor = focus.get_position()
+                    marked = focus.get_selection_bounds()
+                    start, end = marked[-2:] if marked else (cursor, cursor)
+                    bounds = (end if cursor == start else start, cursor)
+                place = (focus, bounds)
+            self._page_focus[leaving] = place
+
+            viewport = page.get_child() if isinstance(
+                page, Gtk.ScrolledWindow) else None
+            if not isinstance(viewport, Gtk.Viewport):
+                viewport = None
+            else:
+                viewport.set_scroll_to_focus(False)
+
+            def settle() -> bool:
+                self._restore_focus(notebook, page, number)
+                if viewport is not None:
+                    viewport.set_scroll_to_focus(True)
+                return GLib.SOURCE_REMOVE
+
+            # Nach GTKs eigenen Schritten, aber noch vor dem Zeichnen
+            GLib.idle_add(settle, priority=GLib.PRIORITY_HIGH_IDLE)
+
+        def _restore_focus(self, notebook, page, number: int) -> None:
+            if number not in self._page_focus:
+                return                       # zum ersten Mal geöffnet
+            focus = self.get_focus()
+            if focus is None or not focus.is_ancestor(page):
+                # Mit den Pfeiltasten durch die Reiter: der Fokus liegt auf
+                # dem Reiter selbst und gehört dorthin
+                return
+            widget, bounds = self._page_focus[number] or (None, None)
+            # Das Formular kann inzwischen neu gebaut sein
+            if (widget is None or not widget.is_ancestor(page)
+                    or not widget.get_mapped()):
+                notebook.grab_focus()
+                return
+            widget.grab_focus()
+            if bounds is not None:
+                widget.select_region(*bounds)
 
         def _build_nfo(self) -> Gtk.Widget:
             """Die fertige .nfo, die sich beim Tippen mitaendert."""

@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1069 Tests
+python3 -m pytest tests -q          # 1070 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -1531,7 +1531,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1069 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1070 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -2033,6 +2033,10 @@ gegen den alten Stand fehlschlägt:
   änderte und dann auf „Felder“ klickte, dem fror das Programm ein. Ein einziger Symlink aus dem
   Einhängepunkt hinaus oder ein Dateiname in alter Kodierung machte im Web
   den ganzen Ordner unzugänglich.
+* **AppImage mit 0.28.5 durchgespielt**: Kommandozeile und Desktop in Ordnung.
+  Gefunden: Beim Wechsel zurück auf „Felder“ sprang die Liste ans Ende. Seit
+  0.28.6 öffnet sich jeder Reiter so, wie er verlassen wurde – gleiche Stelle,
+  Cursor im selben Feld.
 
 ### Was offen ist
 

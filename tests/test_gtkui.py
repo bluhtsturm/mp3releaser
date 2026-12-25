@@ -1693,3 +1693,87 @@ def test_switching_to_the_fields_tab_does_not_freeze(release_tree, source):
     assert result.returncode == 0, "steht oder abgebrochen"
     assert "FOCUS True" in result.stdout
     assert f"TAKEN {'fertig' if source == 'output' else 'Neu'}" in result.stdout
+
+
+@needs_gtk
+@needs_ffmpeg
+def test_the_fields_tab_opens_where_it_was_left(release_tree):
+    """Zurück auf „Felder“ - und die Liste stand am Ende statt dort, wo man
+    war: GTK gibt den Fokus beim Klick auf einen Reiter zuletzt an die unterste
+    Gruppe, und die Liste scrollte mit."""
+    result = run_in_display(f"""
+        import signal, sys; sys.path.insert(0, {str(ROOT)!r})
+        signal.alarm(30)
+        import gi; gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, GLib, Gtk
+        from releaser.browse import Mount, MountedSource
+        from releaser.frontends.gtkui import ReleaserWindow
+        from releaser.uistate import AppState
+
+        state = AppState(source=MountedSource(
+            [Mount("eingang", {str(release_tree / 'eingang')!r})]))
+        state.load_template({str(ROOT / 'templates' / 'standard.skl')!r})
+        app = Gtk.Application(application_id="de.test.tabs",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+        def activate(a):
+            window = ReleaserWindow(a, state)
+            window.present()
+            state.load("eingang/Artist-Album-2026-GRP")
+            notebook = window.dirname_entry.get_ancestor(Gtk.Notebook)
+            page = notebook.get_nth_page(0)
+            position = page.get_vadjustment()
+
+            def album():
+                return next(r for r in window.rows
+                            if r.view.spec.name == "album").entry
+
+            def back_like_a_click():
+                notebook.set_current_page(0)
+                # Damit endet ein Klick auf den Reiter in GTK
+                window.form_box.get_last_child().grab_focus()
+
+            def show(label):
+                focus = window.get_focus()
+                in_album = focus is not None and focus.is_ancestor(album())
+                print(label, round(position.get_value()),
+                      "album" if in_album else type(focus).__name__,
+                      album().get_position(),
+                      page.get_child().get_scroll_to_focus())
+
+            def keyboard():
+                # Pfeiltasten: der Fokus bleibt auf den Reitern
+                notebook.grab_focus()
+                notebook.set_current_page(1)
+                notebook.set_current_page(0)
+
+            steps = [
+                lambda: album().grab_focus(),
+                lambda: album().set_position(3),
+                lambda: position.set_value(30),
+                lambda: notebook.set_current_page(1),
+                back_like_a_click,
+                lambda: show("BACK"),
+                lambda: notebook.set_current_page(1),
+                # baut das Formular neu - das Feld von vorhin gibt es nicht mehr
+                lambda: state.set_pattern("case_dir", "upper"),
+                back_like_a_click,
+                lambda: show("REBUILT"),
+                keyboard,
+                lambda: show("KEYS"),
+                a.quit,
+            ]
+
+            def step():
+                steps.pop(0)()
+                return bool(steps)
+
+            GLib.timeout_add(150, step)
+
+        app.connect("activate", activate)
+        raise SystemExit(app.run([]))
+    """)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert "BACK 30 album 3 True" in result.stdout, result.stdout
+    assert "REBUILT 30 Notebook" in result.stdout, result.stdout
+    assert "KEYS 30 Notebook" in result.stdout, result.stdout

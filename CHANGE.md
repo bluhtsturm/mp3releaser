@@ -1,3 +1,33 @@
+# Änderungen – 0.28.6: Reiter öffnen sich, wie sie verlassen wurden
+
+Stand: 25.12.2026 · Version 0.28.5 → **0.28.6**
+
+Gefunden beim Durchspielen des AppImage 0.28.5, vorhanden aber schon länger:
+Wer im Desktop auf „Namen“ oder „NFO“ und zurück auf „Felder“ klickte, fand die
+Liste am Ende statt dort, wo er war, dazu nach rechts verschoben.
+
+**Ursache.** Beim Klick auf einen Reiter reicht GTK den Fokus durch dessen
+Felder und setzt ihn zuletzt auf die unterste Gruppe („nicht verwendet“); die
+Liste scrollt dem Fokus nach.
+
+**Änderung.** Während des Wechsels scrollt die Liste nicht mit. Danach steht
+der Cursor wieder im selben Feld an derselben Stelle, auch eine Markierung
+bleibt. Wurde das Formular inzwischen neu gebaut, bleibt die Stelle in der
+Liste, der Fokus liegt auf dem Reiter. Mit Tab durch die Felder scrollt sie mit
+wie bisher, und die Pfeiltasten wandern weiter durch die Reiter.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1069 | 1070 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_gtkui.py`: Position, Feld und Cursor nach dem Wechsel; dasselbe
+  mit neu gebautem Formular und mit der Tastatur. Gegen 0.28.5 schlägt er fehl.
+
+---
+
 # Änderungen – 0.28.5: Umlaute in der .nfo ausgeschrieben, Funde aus der Durchsicht
 
 Stand: 25.12.2026 · Version 0.28.4 → **0.28.5**
