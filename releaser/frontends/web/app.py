@@ -25,6 +25,7 @@ Volume) und gilt danach für jede neue Sitzung - siehe :mod:`releaser.config`.
 
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 import time
@@ -49,11 +50,14 @@ except ImportError:                    # pragma: no cover - ohne FastAPI
 import os
 import sys
 
-from ...browse import AccessError, MountedSource, describe, from_environment
+from ...browse import (AccessError, MountedSource, describe, display_path,
+                       from_environment)
+from ...fields import expands_umlauts
 from ...naming import NamingProfile, Scope, format_plan as format_rename_plan
 from ...runtime import as_dict as metrics_dict, collect as collect_metrics
 from ...service import BuildOptions
 from ...tagwriter import TagProfile, format_plan as format_tag_plan
+from ...text import printable
 from ...uistate import AppState, Level
 from ...undo import detail as undo_detail, produce_hint
 
@@ -62,6 +66,22 @@ COOKIE = "releaser_session"
 #: Sitzungen werden verworfen, wenn sie lange nicht benutzt wurden.
 SESSION_TTL = 3600.0
 MAX_SESSIONS = 64
+
+
+if FASTAPI_AVAILABLE:
+    class Answer(JSONResponse):
+        """JSON, das auch mit Dateinamen in alter Kodierung zustande kommt.
+
+        Ein Name, der kein UTF-8 ist, laesst sich nicht kodieren - die
+        Anfrage endete mit "Internal Server Error". Pfade kommen schon
+        uebersetzt an (siehe MountedSource.to_virtual), hier geht es um alles
+        Angezeigte: Dateinamen, Plaene, Meldungen.
+        """
+
+        def render(self, content) -> bytes:
+            return printable(json.dumps(
+                content, ensure_ascii=False, allow_nan=False,
+                separators=(",", ":"))).encode("utf-8", errors="replace")
 
 
 class MaskPaths:
@@ -267,7 +287,7 @@ class SessionStore:
         bearbeitet, dem ändert sich nichts unter der Hand.
         """
         with self._lock:
-            self.naming = state.naming
+            self.naming = state.default_naming
             if state.template_path is not None:
                 self.default_template = state.template_path
             self.start = state.listed_path
@@ -329,7 +349,7 @@ def save_settings(state: AppState, target: Path,
     from ...service import naming_settings
 
     config = load(target) if target.is_file() else Config()
-    config.naming = {**config.naming, **naming_settings(state.naming)}
+    config.naming = {**config.naming, **naming_settings(state.default_naming)}
     config.build = dict(config.build)
     if state.template_path is not None:
         config.build["template"] = template_value(state.template_path,
@@ -351,7 +371,7 @@ def save_settings(state: AppState, target: Path,
 
 def settings_summary(state: AppState) -> str:
     """Was gespeichert wurde - für die Bestätigung."""
-    naming = state.naming
+    naming = state.default_naming
     prefix = naming.companion_prefix
     return "\n".join([
         "Gespeichert in der Einstellungsdatei des Dienstes",
@@ -412,6 +432,10 @@ def state_json(state: AppState) -> dict:
                     "hint": view.spec.hint,
                     "kind": view.spec.kind,
                     "overflows": view.overflows,
+                    #: mehrzeilig und in der .nfo umbrochen statt gekuerzt
+                    "wraps": view.wraps,
+                    #: Umlaute zaehlen doppelt, weil die .nfo sie ausschreibt
+                    "umlauts": expands_umlauts(view.spec),
                 }
                 for view in views
             ],
@@ -444,12 +468,13 @@ def state_json(state: AppState) -> dict:
         #: der Ordner, den die Liste zeigt - danach richten sich Pfadzeile
         #: und "eine Ebene nach oben"
         "listed_path": state.listed_path,
+        "listed_label": display_path(state.listed_path or ""),
         "selected_path": state.selected_path,
         "entries": [entry_json(e) for e in state.entries],
         "groups": groups,
         "overflows": state.overflows(),
         "status": state.status(),
-        "messages": [{"level": m.level.value, "text": m.text}
+        "messages": [{"level": m.level.value, "text": display_path(m.text)}
                      for m in state.messages[-40:]],
         "enabled": {action.value: value
                     for action, value in state.enabled().items()},
@@ -499,7 +524,8 @@ def create_app(source: Optional[MountedSource] = None,
                          output=(config.get("build", "output_dir")
                                  if config is not None else None))
 
-    app = FastAPI(title="mp3releaser", docs_url="/api/docs")
+    app = FastAPI(title="mp3releaser", docs_url="/api/docs",
+                  default_response_class=Answer)
     app.state.store = store
     # Nie ein Pfad des Wirtsystems nach aussen - auch nicht in Meldungen,
     # die tief unten mit echten Pfaden entstehen (siehe MaskPaths)
@@ -513,12 +539,12 @@ def create_app(source: Optional[MountedSource] = None,
         response.set_cookie(COOKIE, key, httponly=True, samesite="strict")
         return state
 
-    def answer(response: Response, state: AppState) -> JSONResponse:
+    def answer(response: Response, state: AppState) -> Answer:
         payload = state_json(state)
         # Meldungen sind gelesen, sobald sie ausgeliefert wurden - sonst
         # wiederholt die Oberflaeche sie bei jedem Abruf.
         state.clear_messages()
-        return JSONResponse(payload, headers=dict(response.headers))
+        return Answer(payload, headers=dict(response.headers))
 
     # ----------------------------------------------------------- Auslieferung
 
@@ -576,7 +602,7 @@ def create_app(source: Optional[MountedSource] = None,
                      " - ist das Volume beschreibbar eingehängt? Einzelheiten "
                      "im Protokoll des Dienstes")
         store.adopt(state)
-        return JSONResponse({"summary": settings_summary(state)},
+        return Answer({"summary": settings_summary(state)},
                             headers=dict(response.headers))
 
     @app.get("/api/metrics")
@@ -648,7 +674,7 @@ def create_app(source: Optional[MountedSource] = None,
         state = session(response, releaser_session)
         lines, width = state.nfo_dimensions()
         text = state.nfo_preview()
-        return JSONResponse({
+        return Answer({
             "text": text,
             # Block- und Rahmenzeichen als Flaechen fuer das Raster der Seite -
             # dieselbe Geometrie wie im Desktop, siehe releaser.nfoview
@@ -669,13 +695,13 @@ def create_app(source: Optional[MountedSource] = None,
         report = (state.check_template() if what == "template"
                   else state.check_release())
         if report is None:
-            return JSONResponse({"ok": False, "text": "",
+            return Answer({"ok": False, "text": "",
                                  "messages": [{"level": m.level.value,
                                                "text": m.text}
                                               for m in state.messages[-5:]]},
                                 headers=dict(response.headers))
         state.clear_messages()
-        return JSONResponse({
+        return Answer({
             "ok": report.ok,
             "summary": report.summary(),
             "text": report.render(),
@@ -689,7 +715,7 @@ def create_app(source: Optional[MountedSource] = None,
         state = session(response, releaser_session)
         entries = state.undo_entries()
         last = entries[-1] if entries else None
-        return JSONResponse(
+        return Answer(
             {"entries": [{"when": e.when, "release": e.release,
                           "count": e.count, "kind": e.kind.value,
                           "label": e.kind.label,
@@ -763,7 +789,7 @@ def create_app(source: Optional[MountedSource] = None,
             "text": format_tag_plan(plan, state.root) if plan else "",
         }
         state.clear_messages()
-        return JSONResponse(payload, headers=dict(response.headers))
+        return Answer(payload, headers=dict(response.headers))
 
     @app.post("/api/plan/rename")
     def plan_rename_(response: Response,
@@ -779,7 +805,7 @@ def create_app(source: Optional[MountedSource] = None,
                      if plan and state.root else ""),
         }
         state.clear_messages()
-        return JSONResponse(payload, headers=dict(response.headers))
+        return Answer(payload, headers=dict(response.headers))
 
     @app.post("/api/apply/tags")
     def apply_tags_(response: Response,
@@ -803,7 +829,7 @@ def create_app(source: Optional[MountedSource] = None,
         payload = state_json(state)
         payload["created"] = [p.name for p in created]
         state.clear_messages()
-        return JSONResponse(payload, headers=dict(response.headers))
+        return Answer(payload, headers=dict(response.headers))
 
     @app.post("/api/produce")
     def produce(response: Response,
@@ -819,7 +845,7 @@ def create_app(source: Optional[MountedSource] = None,
             payload["undo_hint"] = produce_hint(
                 any(line.startswith("Verschoben") for line in done))
         state.clear_messages()
-        return JSONResponse(payload, headers=dict(response.headers))
+        return Answer(payload, headers=dict(response.headers))
 
     @app.post("/api/session/end")
     def end_session(response: Response,
@@ -830,7 +856,7 @@ def create_app(source: Optional[MountedSource] = None,
 
     @app.exception_handler(AccessError)
     def access_denied(_request, exc: AccessError):
-        return JSONResponse({"detail": str(exc)}, status_code=403)
+        return Answer({"detail": str(exc)}, status_code=403)
 
     return app
 

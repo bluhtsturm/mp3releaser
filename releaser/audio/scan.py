@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Optional
 
-from ..model import Disc, Release, Track
+from ..model import Disc, Release, Track, is_various
 from ..provenance import Origin, OriginMap
+from ..text import printable
 from .base import AUDIO_EXTENSIONS, AudioError, AudioInfo, read_file
 
 #: "01-artist-title", "01 - Title", "101 - Title", "A1. Title"
@@ -27,7 +28,10 @@ _FILENAME_PATTERNS = [
     re.compile(r"^\s*(?P<disc>\d)(?P<no>\d{2})\s*[-._)]\s*(?P<rest>.+)$"),
 ]
 
-_CD_DIR = re.compile(r"^(?:cd|disc|disk)\s*(\d{1,2})$", re.IGNORECASE)
+#: "CD1", "Disc 2", auch "CD-1", "CD1 - Titel" und "Disc 1 (Bonus)" - aber
+#: nicht "CD 2000"
+_CD_DIR = re.compile(r"^(?:cd|disc|disk)[\s_.\-]*(\d{1,2})(?:$|[\s_.\-(\[])",
+                     re.IGNORECASE)
 
 #: Verlustfreie Formate - bei ihnen sagt eine schwankende Bitrate nichts aus.
 LOSSLESS: frozenset[str] = frozenset({"FLAC", "ALAC", "WAV"})
@@ -43,7 +47,7 @@ class ScanResult:
 
 
 def _natural_key(path: Path):
-    return [int(p) if p.isdigit() else p.lower()
+    return [int(p) if p.isdecimal() else p.lower()
             for p in re.split(r"(\d+)", path.name)]
 
 
@@ -56,7 +60,7 @@ def find_audio_files(root: Path) -> list[Path]:
 
 def parse_filename(path: Path) -> tuple[Optional[int], Optional[int], str]:
     """(disc, track, titel) aus dem Dateinamen raten."""
-    stem = path.stem
+    stem = printable(path.stem)
     for pattern in _FILENAME_PATTERNS[::-1]:
         m = pattern.match(stem)
         if not m:
@@ -74,6 +78,32 @@ def _disc_from_dir(path: Path, root: Path) -> Optional[int]:
         if m:
             return int(m.group(1))
     return None
+
+
+def _disc_folders(infos: list[AudioInfo], root: Path,
+                  warnings: list[str]) -> dict[Path, int]:
+    """Welche Dateien ihre CD-Nummer vom Ordner bekommen statt aus dem Tag.
+
+    Normalerweise gilt der Tag. Nennen aber die Dateien in CD1 und in CD2
+    dieselbe Nummer - viele Programme schreiben in jede CD "1/1" -, liegen
+    die Ordner richtig: Sonst wurden beide CDs zu einer, mit doppelten
+    Tracknummern, und das Erzeugen der M3U brach ab.
+    """
+    folders: dict[Path, int] = {}
+    tagged: dict[int, set[int]] = {}
+    for info in infos:
+        number = _disc_from_dir(info.path, root)
+        if number is None:
+            continue
+        folders[info.path] = number
+        if info.disc_no:
+            tagged.setdefault(info.disc_no, set()).add(number)
+    clash = {n for n, seen in tagged.items() if len(seen) > 1}
+    if not clash:
+        return {}
+    warnings.append("Die CD-Ordner und die Disc-Nummern in den Tags "
+                    "widersprechen sich - es gelten die Ordner")
+    return folders
 
 
 def _majority(values: Iterable) -> Optional[object]:
@@ -130,7 +160,7 @@ def scan_directory(root: str | Path, strict: bool = False) -> ScanResult:
     release = _build_release(root, infos, warnings, origins)
     _apply_cue_sheets(root, release, infos, warnings, origins)
     if not release.album:
-        release.album = root.name
+        release.album = printable(root.name)
         origins.set("album", Origin.DIRECTORY)
         warnings.append("kein Albumtitel gefunden - Verzeichnisname verwendet")
     return ScanResult(release=release, infos=infos, warnings=warnings,
@@ -151,7 +181,19 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
     origins = origins if origins is not None else OriginMap()
     # AudioInfo.path ist ein Path, Track.path ein String - hier konsequent
     # über Strings vergleichen, sonst schlägt die Gleichheit stillschweigend fehl.
-    by_name = {i.path.name.lower(): i for i in infos}
+    by_name: dict[str, list[AudioInfo]] = {}
+    for info in infos:
+        by_name.setdefault(info.path.name.lower(), []).append(info)
+
+    def described(file, folder: Path) -> Optional[AudioInfo]:
+        """Die Datei zu einer FILE-Zeile - zuerst die neben dem CUE. Heissen
+        die Images beider CDs gleich ("CD1/image.flac", "CD2/image.flac"),
+        landete die Trackliste von CD 1 sonst auf CD 2."""
+        named = by_name.get(_cue_basename(file.name).lower(), [])
+        beside = [i for i in named if i.path.parent == folder]
+        found = beside or named
+        return found[0] if len(found) == 1 else None
+
     for cue_path in sorted(root.rglob("*.cue")):
         try:
             sheet = read_cue(cue_path)
@@ -160,16 +202,15 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
             continue
         warnings.extend(f"{cue_path.name}: {w}" for w in sheet.warnings)
 
-        targets = [f for f in sheet.files
-                   if _cue_basename(f.name).lower() in by_name]
+        targets = [(f, info) for f in sheet.files
+                   if (info := described(f, cue_path.parent)) is not None]
         if len(targets) != 1:
             warnings.append(
                 f"{cue_path.name}: verweist auf {len(sheet.files)} Datei(en), "
                 "davon keine eindeutig zuzuordnen - CUE wird ignoriert")
             continue
 
-        cue_file = targets[0]
-        info = by_name[_cue_basename(cue_file.name).lower()]
+        cue_file, info = targets[0]
         close_durations(sheet, {cue_file.name: info.duration,
                                 _cue_basename(cue_file.name): info.duration})
 
@@ -208,7 +249,10 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
             f"{cue_path.name}: Trackliste aus dem CUE übernommen "
             f"({len(disc.tracks)} Tracks)")
         if sheet.performer and not release.artist:
-            release.artist = sheet.performer
+            # "VA" wie beim Einlesen aus Tags - sonst hiess der Ordner
+            # "various_artists-…" statt "va-…"
+            release.artist = ("VA" if is_various(sheet.performer)
+                              else sheet.performer)
             origins.set("artist", Origin.CUE)
         if sheet.title and not release.album:
             release.album = sheet.title
@@ -219,7 +263,7 @@ def _apply_cue_sheets(root: Path, release: Release, infos: list[AudioInfo],
         # REM DATE - ohne das fehlte bei einem ungetaggten Image das Jahr im
         # Verzeichnisnamen und in der .nfo
         year = sheet.date[:4]
-        if year.isdigit() and not release.year:
+        if year.isdecimal() and not release.year:
             release.year = int(year)
             disc.year = disc.year or release.year
             origins.set("year", Origin.CUE)
@@ -263,7 +307,7 @@ def _release_artist(artists: list[str], album_artist: str,
        bleibt, die Tracks behalten ihre Artists
     6. sonst -> Sampler
     """
-    from ..model import SPLIT_SEPARATOR, is_various
+    from ..model import SPLIT_SEPARATOR
 
     distinct = list(dict.fromkeys(artists))
     if album_artist and is_various(album_artist):
@@ -313,9 +357,11 @@ def _build_release(root: Path, infos: list[AudioInfo], warnings: list[str],
 
     # ---- Discs zuordnen ---------------------------------------------------
     buckets: dict[int, list[tuple[AudioInfo, Optional[int], str]]] = {}
+    folders = _disc_folders(infos, root, warnings)
     for info in infos:
         f_disc, f_no, f_title = parse_filename(info.path)
-        disc = info.disc_no or _disc_from_dir(info.path, root) or f_disc or 1
+        disc = (folders.get(info.path) or info.disc_no
+                or _disc_from_dir(info.path, root) or f_disc or 1)
         no = info.track_no or f_no
         title = info.title or f_title
         origins.set_track(disc, no or 0, "title",
@@ -378,7 +424,7 @@ def _build_release(root: Path, infos: list[AudioInfo], warnings: list[str],
         genre=_majority(i.genre for i in infos) or "",
         audio_format=codec,
         encoder=_majority(i.encoder for i in infos) or "",
-        dirname=root.name,
+        dirname=printable(root.name),
         bitrate=_majority(i.bitrate for i in infos),
         samplerate=_majority(i.samplerate for i in infos),
         bits_per_sample=_majority(i.bits_per_sample for i in infos),

@@ -406,3 +406,99 @@ def test_catalog_number_is_made_a_valid_file_name():
     assert m3u_name(release, use_catalog_no=True) == "ABC001_X.m3u"
     release.catalog_no = "///"
     assert sfv_name(release, use_catalog_no=True) == "rel.sfv"
+
+
+# ------------------------------------------- Dateinamen jenseits von CP437
+
+
+def _files(folder: Path, *names: str) -> list[Path]:
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for name in names:
+        (folder / name).write_bytes(name.encode("utf-8", "surrogateescape"))
+        out.append(folder / name)
+    return out
+
+
+@pytest.mark.parametrize("name", [
+    "01-東京.mp3",                       # CP437 kennt die Zeichen nicht
+    "02-fu\u0308r.mp3",                  # zerlegter Umlaut, wie aus macOS
+    "03-Traum™.mp3",
+    "04-M\udcfcller.mp3",                # kein UTF-8, sondern Latin-1
+])
+def test_sfv_and_m3u_name_files_that_exist(tmp_path, name):
+    """Frueher stand "??.mp3" darin: Die Pruefung meldete die Datei als
+    fehlend, und kein Abspieler fand sie."""
+    paths = _files(tmp_path / "R", "00-über.mp3", name)
+    release = Release(artist="A", album="B", discs=[Disc(1, tracks=[
+        Track(no, "T", 1.0, path=str(p)) for no, p in enumerate(paths, 1)])])
+
+    sfv = write_release_sfvs(release, tmp_path / "R")[0]
+    result = verify_sfv(sfv)
+    assert result.missing == [] and result.success and len(result.ok) == 2
+
+    m3u = write_release_m3us(release, tmp_path / "R")[0]
+    lines = m3u.read_bytes().split(b"\r\n")
+    assert name.encode("utf-8", "surrogateescape") in lines
+
+
+def test_ordinary_umlauts_stay_cp437(tmp_path):
+    """Kennt die Codepage alle Namen, bleibt es bei ihr - ein Titel mit
+    fremden Zeichen aendert daran nichts."""
+    paths = _files(tmp_path / "R", "01-über.mp3")
+    release = Release(artist="東京", album="B", discs=[Disc(1, tracks=[
+        Track(1, "T", 1.0, path=str(paths[0]))])])
+    assert b"01-\x81ber.mp3" in write_release_sfvs(
+        release, tmp_path / "R")[0].read_bytes()
+    assert b"01-\x81ber.mp3" in write_release_m3us(
+        release, tmp_path / "R")[0].read_bytes()
+
+
+def test_foreign_utf8_sfv_is_understood(tmp_path):
+    path = _files(tmp_path, "über.mp3")[0]
+    crc = format_crc(crc32_file(path))
+    for bom in (b"", b"\xef\xbb\xbf"):
+        (tmp_path / "x.sfv").write_bytes(bom + f"über.mp3 {crc}\r\n".encode())
+        assert verify_sfv(tmp_path / "x.sfv").ok == ["über.mp3"]
+
+
+# --------------------------------------------- Artists, Images, mehrere CDs
+
+
+def test_playlist_names_the_artist_of_each_track():
+    """Bei Samplern stand vor jedem Titel "VA"."""
+    release = Release(artist="VA", album="S")
+    entries = build_entries(release, [Track(1, "Eins", 1.0, artist="Artist A"),
+                                      Track(2, "Zwei", 1.0)])
+    assert [e.label for e in entries] == ["Artist A - Eins", "VA - Zwei"]
+
+
+def test_cue_image_is_labelled_with_the_release():
+    """Eine Datei mit vielen Titeln hiess wie ihr erster."""
+    release = Release(artist="DJ X", album="Mix")
+    entries = build_entries(release, [Track(1, "Eins", 60.0, path="/r/mix.flac"),
+                                      Track(2, "Zwei", 30.0, path="/r/mix.flac")])
+    assert [(e.path, e.seconds, e.label) for e in entries] == [
+        ("mix.flac", 90.0, "DJ X - Mix")]
+
+
+def test_two_discs_in_one_folder_share_an_sfv_without_a_number(tmp_path):
+    paths = _files(tmp_path / "R", "101-a.mp3", "201-b.mp3")
+    release = Release(artist="A", album="B", discs=[
+        Disc(no, tracks=[Track(1, "T", 1.0, no, str(p))])
+        for no, p in enumerate(paths, 1)])
+    written = write_release_sfvs(release, tmp_path / "R", stem="r")
+    assert [p.name for p in written] == ["r.sfv"]
+    assert len(read_sfv(written[0]).entries) == 2
+
+
+def test_tracks_of_one_disc_in_two_folders(tmp_path):
+    """Die M3U brach am ersten Track ausserhalb des Ordners von Track 1 ab."""
+    paths = (_files(tmp_path / "R" / "A", "01-a.mp3")
+             + _files(tmp_path / "R" / "B", "02-b.mp3"))
+    release = Release(artist="A", album="B", discs=[Disc(1, tracks=[
+        Track(no, "T", 1.0, path=str(p)) for no, p in enumerate(paths, 1)])])
+    written = write_release_m3us(release, tmp_path / "R", stem="r")
+    assert written == [tmp_path / "R" / "r.m3u"]
+    text = written[0].read_text("cp437")
+    assert "A/01-a.mp3" in text and "B/02-b.mp3" in text

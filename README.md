@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 993 Tests
+python3 -m pytest tests -q          # 1065 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -273,10 +273,18 @@ jede Abweichung als Fehler. Das ist bewusst so: raten wäre schlimmer.
 **Ein SFV je Verzeichnis.** Bei Mehr-CD-Releases entsteht damit automatisch
 eines pro CD, mit nackten Dateinamen. Prüfprogramme erwarten das SFV neben den
 Dateien, die es beschreibt. `--sfv-include log pdf` nimmt weitere Endungen auf.
+Liegen mehrere CDs in einem Ordner, gilt das eine SFV für alle und trägt keine
+CD-Nummer.
+
+**Kodierung.** CP437 wie die NFO. Kennt CP437 einen Dateinamen nicht
+(`東京.mp3`, zerlegte Umlaute aus macOS), wird die Datei UTF-8 – sonst stünde
+ein Name darin, den es nicht gibt. `verify` liest beides. Für die M3U gilt
+dasselbe.
 
 ## M3U
 
-Erweitertes Format mit `#EXTINF:<sekunden>,<Artist> - <Titel>`. Je CD eine
+Erweitertes Format mit `#EXTINF:<sekunden>,<Artist> - <Titel>` – bei Sampler
+und Split mit dem Artist des Tracks. Je CD eine
 Playlist mit nackten Dateinamen, dazu bei Mehr-CD-Releases die **Super-M3U**
 im Wurzelverzeichnis mit Pfaden relativ dazu (`CD1/01-....mp3`). Bei einer
 einzelnen CD entfällt die Super-M3U, sie wäre nur eine Dopplung.
@@ -591,6 +599,24 @@ Desktop-Anwendung. Die Profile baut die Dienstschicht an
 einer Stelle (`naming_from_config`, `tags_from_config`,
 `build_options_from_config`).
 
+## Umlaute in der .nfo
+
+In der `.nfo` stehen Umlaute ausgeschrieben (seit 0.28.5): `ä` → `ae`, `ö` →
+`oe`, `ü` → `ue`, `ß` → `ss`. In einem groß geschriebenen Wort auch groß –
+`ÜBER` wird `UEBER`, `Übermut` wird `Uebermut`. Das geschieht vor Umbruch und
+Ausrichtung, der Rahmen bleibt gerade, und die Vorschau zeigt dasselbe wie die
+Datei. Auch die Zähler an den Feldern rechnen mit der ausgeschriebenen Länge.
+
+Unverändert bleiben:
+
+* **Tags und Eingabefelder** – `Die Ärzte` steht in der MP3 weiter mit `Ä`.
+* **Adressen** (`#Url`, `#2ndUrl`) – `mueller.de` ist eine andere Seite als
+  `müller.de`.
+* **Der feste Text der Vorlage** – er steht in festen Spalten. Wer dort `für`
+  schreibt, bekommt `für`; die mitgelieferten Vorlagen enthalten keine Umlaute.
+* **Andere Akzente** wie `é` oder `ñ` – CP437 kennt sie, und eine deutsche
+  Umschrift gibt es nicht.
+
 ## CUE-Sheets
 
 Ein CUE beschreibt die Trackaufteilung einer Audiodatei, die als ein Stück
@@ -780,7 +806,9 @@ Drei Dinge stehen dort, die keine andere Software zeigt:
 
 **Die Feldbreite.** Ein Wert, der breiter ist als sein Platz in der Vorlage,
 wird im NFO abgeschnitten — stillschweigend. `overflow_warnings()` meldet es
-vorher, mitsamt dem Abschnitt, der übrig bliebe.
+vorher, mitsamt dem Abschnitt, der übrig bliebe. Gezählt wird, was in der
+.nfo steht: `ü` braucht dort zwei Zeichen (siehe
+[Umlaute in der .nfo](#umlaute-in-der-nfo)).
 
 **Die Verwendung.** Ein Feld kann in mehreren Gruppen stehen. Was nirgends
 gebraucht wird, landet in einer eigenen Gruppe: sichtbar und eingeklappt,
@@ -1503,7 +1531,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-993 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1065 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -1896,8 +1924,9 @@ Umleitung greift.
   die *ganze* NFO durch die ASCII-Umwandlung. Die warf jedes Zeichen über 127
   weg, also auch Rahmen und Blockgrafik der Vorlage (`█▓▒░╔═╗`). 0.27.0
   ersetzt nur noch das einzelne Zeichen (`’` → `'`, `™` → `TM`, sonst `?`);
-  zerlegte Umlaute aus macOS-Namen werden vorher zusammengesetzt und bleiben
-  `ä`. Gilt genauso für .sfv und .m3u.
+  zerlegte Umlaute aus macOS-Namen werden vorher zusammengesetzt. Seit 0.28.5
+  stehen Umlaute in der .nfo ausgeschrieben, und .sfv und .m3u nennen
+  Dateinamen immer so, wie sie auf der Platte stehen.
 * **Ergebnisfenster nur mit „Abbrechen“.** Nach „Release erstellen“ blieb das
   Fenster mit der Zusammenfassung stehen und bot nur „Abbrechen“ an, obwohl
   nichts mehr abzubrechen war. Meldungen (erstellt, geprüft, gespeichert)
@@ -1993,6 +2022,16 @@ gegen den alten Stand fehlschlägt:
   (Doppelklick auf „Release erstellen“). Das gemeinsame Undo-Protokoll wurde
   ohne Sperre und nicht am Stück geschrieben. Im Desktop blieb ein
   abgelehnter Ausgabeordner im Feld stehen, und die Meldung kam zweimal.
+* **Code-Durchsicht nach 0.28.4**, diesmal jedes Modul – alle Funde in 0.28.5
+  behoben, die Liste steht in `CHANGE.md`. Die wichtigsten: Das Tag-Schreiben
+  überschrieb auch Felder, die schon stimmten (aus dem Datum `2026-03-14`
+  wurde `2026`, von zwei Artists blieb einer), ohne dass die Vorschau es
+  zeigte. Steht in CD1 und CD2 beide Male „Disc 1“ im Tag, wurden beide zu
+  einer CD. Ein von Hand gesetzter Verzeichnisname galt auch für jedes
+  weitere Release. Im Desktop stellte das Durchgehen mit Tab einen gerade
+  geänderten Artist wieder zurück. Ein einziger Symlink aus dem
+  Einhängepunkt hinaus oder ein Dateiname in alter Kodierung machte im Web
+  den ganzen Ordner unzugänglich.
 
 ### Was offen ist
 

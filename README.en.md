@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 993 tests
+python3 -m pytest tests -q          # 1065 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -278,11 +278,19 @@ then counts as an error. That is deliberate: guessing would be worse.
 
 **One SFV per directory.** For multi-disc releases this automatically yields
 one per disc, with bare file names. Checkers expect the SFV next to the files
-it describes. `--sfv-include log pdf` adds further extensions.
+it describes. `--sfv-include log pdf` adds further extensions. If several
+discs share one directory, the single SFV covers them all and carries no disc
+number.
+
+**Encoding.** CP437, like the NFO. If CP437 lacks a character of a file name
+(`東京.mp3`, decomposed umlauts from macOS), the file becomes UTF-8 — otherwise
+it would name a file that does not exist. `verify` reads both. The same goes
+for the M3U.
 
 ## M3U
 
-Extended format with `#EXTINF:<seconds>,<artist> - <title>`. One playlist per
+Extended format with `#EXTINF:<seconds>,<artist> - <title>` — on compilations
+and splits with the artist of the track. One playlist per
 disc with bare file names, plus — for multi-disc releases — the **super M3U**
 in the root directory with paths relative to it (`CD1/01-....mp3`). For a
 single disc the super M3U is omitted; it would just be a duplicate.
@@ -593,6 +601,24 @@ application and web interface read the same file — `[naming]`, `[tags]` and
 only. The service layer builds the profiles in one place
 (`naming_from_config`, `tags_from_config`, `build_options_from_config`).
 
+## Umlauts in the .nfo
+
+The `.nfo` spells German umlauts out (since 0.28.5): `ä` → `ae`, `ö` → `oe`,
+`ü` → `ue`, `ß` → `ss`. In an all-caps word they stay in caps — `ÜBER` becomes
+`UEBER`, `Übermut` becomes `Uebermut`. This happens before wrapping and
+alignment, the frame stays straight, and the preview shows the same as the
+file. The counters next to the fields use the spelled-out length as well.
+
+Unchanged:
+
+* **Tags and input fields** — `Die Ärzte` keeps its `Ä` in the MP3.
+* **Addresses** (`#Url`, `#2ndUrl`) — `mueller.de` is a different site from
+  `müller.de`.
+* **The fixed text of the template** — it sits in fixed columns. If you write
+  `für` there, you get `für`; the bundled templates contain no umlauts.
+* **Other accents** such as `é` or `ñ` — CP437 has them, and there is no German
+  transcription.
+
 ## CUE sheets
 
 A CUE describes the track layout of an audio file that exists as one piece.
@@ -783,7 +809,8 @@ Three things appear there that no other software shows:
 
 **The field width.** A value wider than its space in the template is cut off
 in the NFO — silently. `overflow_warnings()` reports it beforehand, together
-with the part that would remain.
+with the part that would remain. What counts is the length in the NFO: `ü`
+takes two characters there (see [Umlauts in the .nfo](#umlauts-in-the-nfo)).
 
 **The usage.** A field can appear in several groups. Whatever is not used
 anywhere ends up in a group of its own: visible and collapsed, not disabled —
@@ -1502,7 +1529,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 993 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1065 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -1882,7 +1909,8 @@ takes effect.
   through the ASCII conversion. That dropped every character above 127,
   including the template's frame and block graphics (`█▓▒░╔═╗`). 0.27.0 only
   replaces the single character (`’` → `'`, `™` → `TM`, otherwise `?`);
-  decomposed umlauts from macOS names are composed first and stay `ä`. The
+  decomposed umlauts from macOS names are composed first (since 0.28.5 the
+  .nfo spells umlauts out, and .sfv/.m3u name files exactly as on disk). The
   same applies to .sfv and .m3u.
 * **Result window with only "Cancel".** After "Create release" the summary
   window stayed open offering only "Cancel" (Abbrechen), although there was
@@ -1976,6 +2004,15 @@ that fails against the old state:
   the same time (double click on "Release erstellen"). The shared undo log was
   written without a lock and not in one piece. On the desktop, a rejected
   output folder stayed in the field and the message came twice.
+* **Code review after 0.28.4**, this time every module — all findings fixed in
+  0.28.5, the list is in `CHANGE.md`. The most important ones: writing tags
+  also overwrote fields that were already right (the date `2026-03-14` became
+  `2026`, of two artists one was left) without the preview showing it. If the
+  tags in both CD1 and CD2 said "disc 1", the two became one disc. A directory
+  name set by hand also applied to every further release. On the desktop,
+  tabbing through the form put a just-changed artist back. In the web, a
+  single symlink leading out of the mount, or a file name in an old encoding,
+  made the whole folder inaccessible.
 
 ### What is open
 

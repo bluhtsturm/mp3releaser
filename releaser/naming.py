@@ -516,7 +516,11 @@ def pattern_stem(release: Release, track: Track, disc: Disc,
         patched = dc_replace(track, title=f"{release.artist}-{track.title}")
     ctx = NameContext(release=release, track=patched, disc=disc,
                       group=profile.group)
-    return profile.render_name(pattern, ctx, Scope.FILENAME)
+    # Bleibt nichts uebrig (ein Titel nur aus Schriftzeichen, die in Namen
+    # nicht vorkommen, und ein Muster nur aus #Trk), dann die Nummer - sonst
+    # hiess die Datei ".mp3" und war versteckt.
+    return (profile.render_name(pattern, ctx, Scope.FILENAME)
+            or f"{track.no:02d}")
 
 
 _UNKNOWN_TAG = re.compile(r"#\w+")
@@ -657,9 +661,19 @@ def plan_rename(release: Release, root: str | Path,
     # --- Stufe 2: CD-Verzeichnisse ----------------------------------------
     if release.multi_disc:
         seen: set[str] = set()
-        for disc in release.discs:
-            directory = disc.directory(root)
+        places = [disc.directory(root) for disc in release.discs]
+        for index, (disc, directory) in enumerate(zip(release.discs, places)):
             if directory == root:
+                continue
+            if any(directory == other or directory in other.parents
+                   for i, other in enumerate(places) if i != index):
+                # Enthaelt auch eine andere CD - welcher Nummer sollte er
+                # folgen? Frueher waren das zwei Umbenennungen desselben
+                # Ordners, und die zweite brach ab.
+                warning = (f"{directory.name}: enthält mehrere CDs - der "
+                           "Ordner behält seinen Namen")
+                if warning not in plan.warnings:
+                    plan.warnings.append(warning)
                 continue
             name = disc_dirname(release, disc, profile)
             if name.lower() in seen:

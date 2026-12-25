@@ -1706,3 +1706,45 @@ def test_unwritable_track_is_found_before_tagging(release_dir, template_file,
     errors = [m.text for m in state.messages if m.level is Level.ERROR]
     assert any(f"keine Schreibrechte für {second.name}" in t for t in errors)
     assert any("Nichts geändert: Es fehlen Schreibrechte" in t for t in errors)
+
+
+@needs_ffmpeg
+def test_a_folder_name_by_hand_belongs_to_one_release(release_dir):
+    """Jedes weitere Release hiess so wie das erste - und "Als Standard
+    speichern" machte den Namen zum Muster fuer alle."""
+    import shutil as _shutil
+
+    from releaser.service import naming_settings
+
+    other = release_dir.parent / "Zweites"
+    _shutil.copytree(release_dir, other)
+    state = state_for(release_dir)
+    usual = state.naming.dir_pattern
+    state.load("eingang/Artist-Album-2026-GRP")
+    state.set_literal_dirname("Erster Versuch")
+    state.set_literal_dirname("Von Hand-GRP")
+    assert state.preview_names()["directory"][1] == "von_hand-GRP"
+    assert naming_settings(state.default_naming)["dir_pattern"] == usual
+
+    # dasselbe Release neu eingelesen: der Name bleibt
+    assert state.reload()
+    assert state.preview_names()["directory"][1] == "von_hand-GRP"
+
+    state.load("eingang/Zweites")
+    assert state.naming.dir_pattern == usual
+    assert state.preview_names()["directory"][1] == "der_artist-das_album-2026-GRP"
+
+
+def test_a_new_pattern_replaces_the_name_by_hand(tmp_path):
+    state = AppState()
+    state.set_literal_dirname("Von Hand")
+    state.set_pattern("dir", "#Artist-#Year")
+    assert state.default_naming.dir_pattern == "#Artist-#Year"
+
+
+@needs_ffmpeg
+def test_a_superscript_digit_is_refused_as_a_year(release_dir):
+    state = state_for(release_dir)
+    state.load("eingang/Artist-Album-2026-GRP")
+    assert state.set_field("year", "²") is False
+    assert state.release.year == 2026

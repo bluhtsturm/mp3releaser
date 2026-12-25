@@ -5,8 +5,9 @@ zusammenfassende „Super-M3U" im Wurzelverzeichnis (Changelog 3.1.0 build 401,
 per Default an). Die Pfade darin sind relativ zum Wurzelverzeichnis, damit sie
 nach dem Entpacken überall funktionieren.
 
-Kodierung standardmäßig CP437 wie beim NFO. Wer UTF-8 braucht, gibt es
-explizit an — dann wird ``#EXTM3U`` beibehalten, aber nichts transliteriert.
+Kodierung standardmäßig CP437 wie beim NFO. Kennt CP437 einen Dateinamen
+nicht („東京.mp3"), wird die ganze Liste UTF-8 — sonst stünde ein Name darin,
+den es nicht gibt. Wer immer UTF-8 will, gibt es explizit an.
 
 **Pfadtrenner.** Das Original schrieb Rückwärts-Schrägstriche; es lief unter
 Windows. Dieses Programm läuft unter Linux, und dort findet kein Abspieler
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
 from .model import Disc, Release, Track
-from .text import to_codepage
+from .text import encode_listing
 
 
 @dataclass
@@ -31,11 +32,17 @@ class M3uEntry:
     label: str
 
 
-def _label(release: Release, track: Track) -> str:
-    artist = release.artist or ""
-    if not artist:
-        return track.title
-    return f"{artist} - {track.title}"
+def _label(release: Release, track: Track, image: bool = False) -> str:
+    """Was der Abspieler anzeigt: "Artist - Titel".
+
+    Bei Sampler und Split der Artist des Tracks - frueher stand dort vor
+    jedem Titel "VA". Ein CUE-Image enthaelt viele Titel und heisst deshalb
+    wie das Release, nicht wie sein erster Track.
+    """
+    if image:
+        return release.release_name or track.title
+    artist = track.artist or release.artist
+    return f"{artist} - {track.title}" if artist else track.title
 
 
 def build_entries(
@@ -46,9 +53,11 @@ def build_entries(
     # Bei CUE-Releases zeigen viele Tracks auf dieselbe Datei. Die Datei wird
     # einmal gelistet, ihre Spieldauer ist die Summe aller Tracks darin.
     totals: dict[str, float] = {}
+    counts: dict[str, int] = {}
     for track in tracks:
         if track.path:
             totals[track.path] = totals.get(track.path, 0.0) + track.seconds
+            counts[track.path] = counts.get(track.path, 0) + 1
 
     entries: list[M3uEntry] = []
     seen: set[str] = set()
@@ -64,7 +73,9 @@ def build_entries(
                 continue
             seen.add(track.path)
             seconds = totals[track.path]
-        entries.append(M3uEntry(name, seconds, _label(release, track)))
+        entries.append(M3uEntry(
+            name, seconds,
+            _label(release, track, counts.get(track.path or "", 0) > 1)))
     return entries
 
 
@@ -82,8 +93,10 @@ def render_m3u(entries: Iterable[M3uEntry], extended: bool = True,
 def write_m3u(path: str | Path, entries: Iterable[M3uEntry],
               extended: bool = True, codepage: str = "cp437",
               windows_paths: bool = False) -> None:
+    entries = list(entries)
     text = render_m3u(entries, extended, windows_paths)
-    Path(path).write_bytes(to_codepage(text, codepage))
+    Path(path).write_bytes(
+        encode_listing(text, (e.path for e in entries), codepage))
 
 
 # ------------------------------------------------------- Release-Integration

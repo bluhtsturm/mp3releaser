@@ -1567,3 +1567,57 @@ def test_rejected_output_folder_is_reported_once(release_tree):
     assert "FOKUS True" in result.stdout
     assert "FEHLER 1" in result.stdout
     assert "FELD ''" in result.stdout
+
+
+@needs_gtk
+@needs_ffmpeg
+def test_the_same_field_in_several_groups_stays_in_step(release_tree):
+    """Artist steht in mehreren Gruppen. Wer nach der Eingabe durch die zweite
+    Zeile ging, bekam den alten Wert zurueck."""
+    result = run_in_display(f"""
+        import sys; sys.path.insert(0, {str(ROOT)!r})
+        import gi; gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, Gtk
+        from releaser.browse import Mount, MountedSource
+        from releaser.frontends.gtkui import ReleaserWindow
+        from releaser.uistate import AppState
+
+        state = AppState(source=MountedSource(
+            [Mount("eingang", {str(release_tree / 'eingang')!r})]))
+        state.load_template({str(release_tree / 'vorlage.skl')!r})
+        app = Gtk.Application(application_id="de.test.rows",
+                              flags=Gio.ApplicationFlags.FLAGS_NONE)
+
+        def activate(a):
+            window = ReleaserWindow(a, state)
+            state.load("eingang/Artist-Album-2026-GRP")
+            rows = [r for r in window.rows if r.view.spec.name == "artist"]
+            print("ROWS", len(rows) > 1)
+            rows[0].set_text("Für Ümit"); rows[0]._commit()
+            print("SECOND", rows[1].text())
+            for row in rows[1:]:
+                row._commit()
+            print("MODEL", state.release.artist)
+            year = next(r for r in window.rows if r.view.spec.name == "year")
+            year.set_text("2025"); year._commit()
+            year.set_text("abc"); year._commit()
+            print("YEAR", state.release.year, year.text())
+            album = next(r for r in window.rows
+                         if r.view.spec.name == "album" and r.view.width)
+            album.set_text("Größe"); print("COUNT", album.counter.get_text())
+            window.dirname_entry.set_text("Mein Name")
+            window._on_dirname(window.dirname_entry)
+            print("DIR", window.dirname_entry.get_text(),
+                  state.preview_names()["directory"][1])
+            a.quit()
+
+        app.connect("activate", activate)
+        raise SystemExit(app.run([]))
+    """)
+    assert result.returncode == 0, result.stderr
+    assert "ROWS True" in result.stdout
+    assert "SECOND Für Ümit" in result.stdout
+    assert "MODEL Für Ümit" in result.stdout
+    assert "YEAR 2025 2025" in result.stdout
+    assert "COUNT 7/" in result.stdout
+    assert "DIR mein_name mein_name" in result.stdout

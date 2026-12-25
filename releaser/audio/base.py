@@ -125,12 +125,12 @@ ACMOD_NAMES = {
 
 def _as_int(value: str) -> Optional[int]:
     head = value.partition("/")[0].strip()
-    return int(head) if head.isdigit() else None
+    return int(head) if head.isdecimal() else None
 
 
 def _as_total(value: str) -> Optional[int]:
     tail = value.partition("/")[2].strip()
-    return int(tail) if tail.isdigit() else None
+    return int(tail) if tail.isdecimal() else None
 
 
 def apply_vorbis_tags(tags, info: AudioInfo) -> None:
@@ -152,7 +152,7 @@ def apply_vorbis_tags(tags, info: AudioInfo) -> None:
     info.encoder = first("encoder") or first("encoded_by")
 
     date = first("date") or first("year")
-    if date[:4].isdigit():
+    if date[:4].isdecimal():
         info.year = int(date[:4])
 
     info.track_no = _as_int(first("tracknumber"))
@@ -182,7 +182,7 @@ def apply_ape_tags(tags, info: AudioInfo) -> None:
     info.encoder = first("Encoder")
 
     date = first("Year") or first("Date")
-    if date[:4].isdigit():
+    if date[:4].isdecimal():
         info.year = int(date[:4])
 
     info.track_no = _as_int(first("Track"))

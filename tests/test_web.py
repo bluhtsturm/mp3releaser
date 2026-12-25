@@ -1124,3 +1124,39 @@ def test_different_sessions_still_run_side_by_side(tree, monkeypatch):
     _at_once(lambda: anna.post("/api/produce", json={}),
              lambda: bernd.post("/api/produce", json={}))
     assert seen["most"] == 2
+
+
+# ------------------------------------------------------- Sonderfaelle der Namen
+
+
+def test_names_in_an_old_encoding_do_not_break_the_page(client, tree):
+    """Ein Ordner mit einem Latin-1-Namen endete in "Internal Server Error"."""
+    import os
+
+    folder = os.fsencode(tree / "eingang") + b"/F\xfcr Elise"
+    try:
+        os.mkdir(folder)
+    except OSError:
+        pytest.skip("Dateisystem erlaubt nur UTF-8-Namen")
+    source = encode(tree / "x.mp3", "-c:a", "libmp3lame")
+    os.rename(source, folder + b"/01 - M\xfcller.mp3")
+
+    data = client.post("/api/browse", json={"path": "eingang"}).json()
+    entry = next(e for e in data["entries"] if e["name"] == "Für Elise")
+    data = client.post("/api/browse", json={"path": entry["path"]}).json()
+    assert data["listed_label"] == "eingang/Für Elise"
+    assert [e["name"] for e in data["entries"]] == ["01 - Müller.mp3"]
+
+    data = client.post("/api/load", json={"path": entry["path"]}).json()
+    assert data["loaded"] is True
+    assert data["names"]["rows"][0]["old"] == "01 - Müller.mp3"
+    assert client.post("/api/plan/rename", json={}).status_code == 200
+
+
+def test_fields_say_how_they_are_counted(client):
+    client.post("/api/template", json={"name": "vorlage.skl"})
+    fields = {f["name"]: f for g in load_release(client)["groups"]
+              for f in g["fields"]}
+    assert fields["artist"]["umlauts"] is True
+    assert fields["url"]["umlauts"] is False
+    assert fields["notes"]["wraps"] is True and fields["artist"]["wraps"] is False

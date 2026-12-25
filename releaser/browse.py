@@ -31,6 +31,7 @@ from typing import Optional, Sequence
 
 from .audio.base import AUDIO_EXTENSIONS
 from .companions import COMPANION_SUFFIXES, COVER_SUFFIXES
+from .text import printable
 
 
 class AccessError(Exception):
@@ -150,7 +151,10 @@ class Source:
                 continue
             try:
                 entries.append(self._entry(child))
-            except OSError:
+            except (OSError, RuntimeError, AccessError):
+                # Auch ein Symlink, der aus dem Einhaengepunkt hinausfuehrt
+                # (oder im Kreis): Er bleibt unsichtbar. Frueher liess sich
+                # seinetwegen der ganze Ordner nicht oeffnen.
                 continue
         return entries
 
@@ -158,7 +162,7 @@ class Source:
         virtual = self.to_virtual(path)
         # Path("/").name ist leer - die oberste Ebene des Desktops zeigte das
         # Wurzelverzeichnis deshalb ohne Namen
-        name = path.name or str(path)
+        name = printable(path.name or str(path))
         if path.is_dir():
             audio = count_audio(path)
             return Entry(
@@ -241,6 +245,28 @@ class Mount:
         self.path = Path(self.path).resolve()
 
 
+# Dateinamen in alter Kodierung (kein UTF-8) traegt Python als Ersatzzeichen
+# U+DC80-U+DCFF, und die lassen sich nicht als JSON verschicken - ein einziger
+# solcher Name liess die Weboberflaeche mit "Internal Server Error" scheitern.
+# Im virtuellen Pfad stehen sie deshalb im privaten Bereich ab U+F780; der Weg
+# zurueck fuehrt wieder zur richtigen Datei.
+_WIRE = {0xDC00 + byte: 0xF700 + byte for byte in range(0x80, 0x100)}
+_UNWIRE = {private: raw for raw, private in _WIRE.items()}
+
+
+def _to_wire(path: str) -> str:
+    return path.translate(_WIRE)
+
+
+def _from_wire(path: str) -> str:
+    return path.translate(_UNWIRE)
+
+
+def display_path(virtual: str) -> str:
+    """Ein virtueller Pfad zum Anzeigen, nicht zum Zurueckschicken."""
+    return printable(_from_wire(virtual))
+
+
 class MountedSource(Source):
     """Nur die eingehängten Verzeichnisse - der Fall im Container.
 
@@ -288,7 +314,7 @@ class MountedSource(Source):
         return out
 
     def resolve(self, virtual: str) -> Path:
-        parts = PurePosixPath(str(virtual).strip("/")).parts
+        parts = PurePosixPath(_from_wire(str(virtual)).strip("/")).parts
         if not parts:
             raise AccessError("leerer Pfad")
         if any(part in ("..", "") or "\x00" in part for part in parts):
@@ -306,7 +332,7 @@ class MountedSource(Source):
         # dem Auflösen noch einmal prüfen, nicht davor.
         try:
             resolved = target.resolve()
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:      # RuntimeError: im Kreis
             raise AccessError(f"nicht auflösbar: {virtual!r}") from exc
         if resolved != mount.path and mount.path not in resolved.parents:
             raise AccessError(
@@ -319,12 +345,15 @@ class MountedSource(Source):
             if resolved == mount.path:
                 return mount.name
             if mount.path in resolved.parents:
-                return f"{mount.name}/{resolved.relative_to(mount.path).as_posix()}"
+                inside = resolved.relative_to(mount.path).as_posix()
+                return f"{mount.name}/{_to_wire(inside)}"
         raise AccessError(f"{path} liegt außerhalb der eingehängten Verzeichnisse")
 
     def is_writable(self, virtual: str) -> bool:
-        name = PurePosixPath(str(virtual).strip("/")).parts[0]
-        return self.mount_for(name).writable
+        parts = PurePosixPath(str(virtual).strip("/")).parts
+        if not parts:
+            raise AccessError("leerer Pfad")
+        return self.mount_for(parts[0]).writable
 
     def mask(self, text: str) -> str:
         """Ersetzt echte Einhaengepfade in einem Text durch ihre Namen.

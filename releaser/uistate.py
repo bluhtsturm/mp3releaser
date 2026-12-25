@@ -98,6 +98,9 @@ class AppState:
     #: Quelle (lokal der echte Pfad, im Container "ausgang/fertig"). Leer:
     #: das Release bleibt, wo es ist. Siehe :meth:`set_output`.
     output_path: Optional[str] = None
+    #: das Verzeichnismuster, solange ein von Hand gesetzter Name an seiner
+    #: Stelle steht - siehe set_literal_dirname
+    usual_dir_pattern: Optional[str] = None
     #: aus welcher Datei die Einstellungen stammen; dorthin speichert die
     #: Desktop-Anwendung auch wieder
     config_path: Optional[Path] = None
@@ -462,8 +465,12 @@ class AppState:
 
     # --------------------------------------------------------------- Laden
 
-    def load(self, path: str) -> bool:
-        """Liest ein Release ein. Rückgabe sagt, ob es geklappt hat."""
+    def load(self, path: str, same_release: bool = False) -> bool:
+        """Liest ein Release ein. Rückgabe sagt, ob es geklappt hat.
+
+        ``same_release``: es ist das bereits geladene, nur neu gelesen - dann
+        bleibt ein von Hand gesetzter Verzeichnisname.
+        """
         try:
             real = self.source.resolve(path)
         except AccessError as exc:
@@ -486,6 +493,11 @@ class AppState:
         self.modified.clear()
         self.rename_plan = None
         self.tag_plan = None
+        if not same_release:
+            # Der Name von Hand galt dem vorigen Release - sonst hiesse das
+            # naechste genauso
+            self.naming = self.default_naming
+            self.usual_dir_pattern = None
         for warning in outcome.warnings:
             self.say(warning, Level.WARNING)
         self.say(f"{outcome.release.total_tracks} Track(s) eingelesen")
@@ -493,7 +505,8 @@ class AppState:
         return True
 
     def reload(self) -> bool:
-        return self.load(self.current_path) if self.current_path else False
+        return (self.load(self.current_path, same_release=True)
+                if self.current_path else False)
 
     def load_template(self, path: str | Path) -> bool:
         try:
@@ -537,7 +550,7 @@ class AppState:
         value: object
         if spec.kind == "number":
             stripped = text.strip()
-            if stripped and not stripped.isdigit():
+            if stripped and not stripped.isdecimal():
                 self.say(f"{spec.label}: {text!r} ist keine Zahl", Level.ERROR)
                 self._changed()
                 return False
@@ -755,7 +768,7 @@ class AppState:
             # Liegt ausserhalb des Sichtbaren (anderer Einhaengepunkt)
             parent = virtual = None
         if follows and virtual is not None and restored.is_dir():
-            self.load(virtual)
+            self.load(virtual, same_release=True)
         if parent is None:
             if self.release is None:
                 self.current_path = None
@@ -801,9 +814,9 @@ class AppState:
 
         cut: list[str] = []
         for track in self.release.tracks:
-            from .text import fit_codepage
+            from .text import nfo_text
 
-            title = fit_codepage(
+            title = nfo_text(
                 compose_track_title(track, Settings(), self.release),
                 self.build_options.codepage)
             if len(title) > width:
@@ -967,6 +980,7 @@ class AppState:
         try:
             if which == "dir":
                 self.naming = replace(self.naming, dir_pattern=value)
+                self.usual_dir_pattern = None
             elif which == "file":
                 self.naming = replace(self.naming, file_pattern=value)
             elif which == "group":
@@ -1037,6 +1051,10 @@ class AppState:
         Umgesetzt als Muster ohne Tags - dann liefert die Regelkette genau
         diesen Namen. Die Zeichenregeln (verbotene Zeichen, Leerzeichen)
         greifen weiter, damit nichts Unmögliches herauskommt.
+
+        Der Name gilt nur für dieses Release: Beim nächsten gilt wieder das
+        Muster von vorher, und „Als Standard speichern“ sichert ebenfalls das
+        Muster. Früher hieß jedes weitere Release so wie das erste.
         """
         if not name.strip():
             self.say("Der Verzeichnisname darf nicht leer sein.", Level.ERROR)
@@ -1047,7 +1065,20 @@ class AppState:
                      Level.ERROR)
             self._changed()
             return False
-        return self.set_pattern("dir", name)
+        usual = self.default_naming.dir_pattern
+        done = self.set_pattern("dir", name)
+        self.usual_dir_pattern = usual
+        return done
+
+    @property
+    def default_naming(self) -> NamingProfile:
+        """Die Namensregeln ohne einen von Hand gesetzten Verzeichnisnamen -
+        was für andere Releases gilt und als Standard gespeichert wird."""
+        from dataclasses import replace
+
+        if self.usual_dir_pattern is None:
+            return self.naming
+        return replace(self.naming, dir_pattern=self.usual_dir_pattern)
 
     # ---------------------------------------------------------------- Pläne
 

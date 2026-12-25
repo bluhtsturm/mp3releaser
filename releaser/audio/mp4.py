@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from .base import ACMOD_NAMES, AudioError, AudioInfo, register
+from .bitreader import BitReaderError
 from .eac3 import find_dec3, parse_dec3
 
 #: Objekttyp-Kennung aus ``mp4a.40.<N>`` -> Profilname.
@@ -174,7 +175,13 @@ def _apply_dec3(raw: bytes, info: AudioInfo) -> None:
     if not payload:
         info.warnings.append("EC-3 ohne dec3-Box - technische Werte unvollständig")
         return
-    box = parse_dec3(payload)
+    try:
+        box = parse_dec3(payload)
+    except BitReaderError:
+        # Eine abgeschnittene Box ist kein Grund, das ganze Release nicht
+        # einzulesen
+        info.warnings.append("dec3-Box beschädigt - technische Werte unvollständig")
+        return
     if box.data_rate:
         info.bitrate = box.data_rate
     if box.substreams:
@@ -207,7 +214,7 @@ def _apply_mp4_tags(mp4, info: AudioInfo) -> None:
         info.encoder = f"{info.encoder} ({encoder})" if info.encoder else encoder
 
     date = first("\xa9day")[:4]
-    if date.isdigit():
+    if date.isdecimal():
         info.year = int(date)
 
     for key, num_attr, total_attr in (("trkn", "track_no", "total_tracks"),

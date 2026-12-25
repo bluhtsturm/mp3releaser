@@ -201,7 +201,9 @@ def test_control_characters_are_stripped():
     from releaser.skl import strip_control
 
     assert strip_control("T\x00X") == "TX"
-    assert strip_control("a\tb\nc") == "abc"
+    # Umbruch und Tabulator trennen Wörter - "Teil 1Teil 2" war falsch
+    assert strip_control("a\tb\nc") == "a b c"
+    assert strip_control("\ta\n") == "a"
     assert strip_control("normal") == "normal"
 
     release = Release(artist="A\x07B", discs=[Disc(1, tracks=[
@@ -211,7 +213,7 @@ def test_control_characters_are_stripped():
 
     tracks = Template.parse("|#N #Trk              |").render(release)
     assert "\x00" not in tracks
-    assert "Titelmit Müll" in tracks
+    assert "Titelmit Muell" in tracks
 
 
 def test_track_layout_reports_width_and_continuation():

@@ -762,3 +762,30 @@ def test_a_typed_directory_name_keeps_the_group():
     profile = NamingProfile(group="GrP", dir_pattern="Mein Name-2026-grp",
                             charcase={Scope.DIRECTORY: CharCase.UPPER})
     assert release_dirname(release, profile) == "MEIN_NAME-2026-GrP"
+
+
+def test_a_name_that_vanishes_falls_back_to_the_track_number(tmp_path):
+    """Ein Titel nur aus Zeichen, die in Namen nicht vorkommen, ergab ".mp3" -
+    eine versteckte Datei."""
+    release = Release(artist="A", album="B", discs=[Disc(1, tracks=[
+        Track(7, "東京", path=str(tmp_path / "x.mp3"))])])
+    plan = plan_rename(release, tmp_path, NamingProfile(file_pattern="#Trk"))
+    assert plan.ops[0].dst.name == "07.mp3"
+
+
+def test_a_folder_with_several_discs_keeps_its_name(tmp_path):
+    """Zwei CDs in einem Unterordner: Er sollte zugleich CD1 und CD2 heissen,
+    und das Umbenennen brach ab."""
+    folder = tmp_path / "R" / "Musik"
+    folder.mkdir(parents=True)
+    discs = []
+    for no in (1, 2):
+        (folder / f"{no}.mp3").write_bytes(b"x")
+        discs.append(Disc(no, tracks=[Track(no, f"T{no}", disc=no,
+                                            path=str(folder / f"{no}.mp3"))]))
+    release = Release(artist="A", album="B", discs=discs)
+    plan = plan_rename(release, tmp_path / "R", NamingProfile())
+    assert plan.is_safe and any("mehrere CDs" in w for w in plan.warnings)
+    apply_plan(plan, release)
+    assert all(Path(t.path).is_file() for t in release.tracks)
+    assert {Path(t.path).parent.name for t in release.tracks} == {"Musik"}

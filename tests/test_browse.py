@@ -304,3 +304,39 @@ def test_local_roots_name_the_root_directory():
     names = {entry.path: entry.name for entry in LocalSource().roots()}
     assert names["/"] == "/"
     assert all(names.values())
+
+
+def test_a_symlink_out_of_the_mount_does_not_close_the_folder(tree):
+    """Ein einziger solcher Link - oder einer im Kreis -, und der ganze Ordner
+    liess sich nicht oeffnen."""
+    folder = tree / "eingang"
+    (folder / "raus").symlink_to(tree / "geheim")
+    (folder / "kreis").symlink_to(folder / "kreis")
+    names = [e.name for e in mounted(tree).list("eingang")]
+    assert "Artist-Album-2026-GRP" in names
+    assert "raus" not in names
+
+
+def test_names_in_an_old_encoding_survive_the_way_out_and_back(tree):
+    """Der Pfad muss sich als UTF-8 verschicken lassen und trotzdem wieder zur
+    richtigen Datei fuehren."""
+    import os
+
+    from releaser.browse import display_path
+
+    raw = os.fsencode(tree / "eingang") + b"/F\xfcr Elise"
+    try:
+        os.mkdir(raw)
+    except OSError:
+        pytest.skip("Dateisystem erlaubt nur UTF-8-Namen")
+    source = mounted(tree)
+    entry = next(e for e in source.list("eingang") if "Elise" in e.name)
+    assert entry.name == "Für Elise"
+    entry.path.encode("utf-8")
+    assert os.fsencode(source.resolve(entry.path)) == raw
+    assert display_path(entry.path) == "eingang/Für Elise"
+
+
+def test_is_writable_refuses_an_empty_path(tree):
+    with pytest.raises(AccessError):
+        mounted(tree).is_writable("")

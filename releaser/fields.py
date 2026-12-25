@@ -23,7 +23,8 @@ from typing import Optional
 
 from .naming import NamingProfile, compile_pattern
 from .provenance import Origin
-from .skl import Template
+from .skl import Template, nfo_value
+from .tags import Settings
 from .tagwriter import TagProfile
 
 
@@ -167,6 +168,29 @@ def widths(template: Optional[Template]) -> dict[str, int]:
             for spec in FIELDS if spec.tag and spec.tag in by_tag}
 
 
+def nfo_form(spec: FieldSpec, text: str) -> str:
+    """Wie eine Eingabe in der .nfo steht - danach zählen die Oberflächen.
+
+    "Für" braucht dort vier Zeichen ("Fuer"). Gezählt nach der Eingabe,
+    blieb ein Feld grün, dessen Wert in der .nfo abgeschnitten wurde.
+    """
+    return nfo_value(spec.tag, text, Settings()) if spec.tag else text
+
+
+def expands_umlauts(spec: FieldSpec) -> bool:
+    """Werden Umlaute dieses Felds in der .nfo ausgeschrieben? Alles außer
+    den Adressen."""
+    return bool(spec.tag) and spec.tag not in Settings().charcase_exempt
+
+
+def field_text(release, spec: FieldSpec) -> str:
+    """Der Wert eines Felds im Modell, wie ein Eingabefeld ihn zeigt."""
+    raw = getattr(release, spec.name, "")
+    if isinstance(raw, list):
+        return "\n".join(str(item) for item in raw)
+    return "" if raw is None else str(raw)
+
+
 @dataclass
 class FieldView:
     """Ein Feld, wie die Oberfläche es anzeigt."""
@@ -178,13 +202,24 @@ class FieldView:
     origin_label: str = ""
 
     @property
+    def nfo_value(self) -> str:
+        return nfo_form(self.spec, self.value)
+
+    @property
+    def wraps(self) -> bool:
+        """Mehrzeiliger Text wird umbrochen, nicht abgeschnitten."""
+        return self.spec.kind == "lines"
+
+    @property
     def overflows(self) -> bool:
-        return self.width is not None and len(self.value) > self.width
+        return (self.width is not None and not self.wraps
+                and len(self.nfo_value) > self.width)
 
     @property
     def truncated(self) -> str:
         """Wie der Wert im NFO ankäme."""
-        return self.value if self.width is None else self.value[:self.width]
+        return self.nfo_value if not self.overflows \
+            else self.nfo_value[:self.width]
 
     @property
     def unused(self) -> bool:
@@ -199,11 +234,7 @@ def build_views(release, template=None, naming=None, tags=None,
 
     views: list[FieldView] = []
     for spec in FIELDS:
-        raw = getattr(release, spec.name, "")
-        if isinstance(raw, list):
-            value = "\n".join(str(item) for item in raw)
-        else:
-            value = "" if raw is None else str(raw)
+        value = field_text(release, spec)
         origin = origins.get(spec.name) if origins is not None else None
         # "unbekannt" an einem leeren Feld ist keine Information, sondern
         # Rauschen - dann lieber gar nichts anzeigen.
@@ -240,7 +271,7 @@ def group_views(views: list[FieldView]) -> list[tuple[str, list[FieldView]]]:
 def overflow_warnings(views: list[FieldView]) -> list[str]:
     """Felder, deren Inhalt im NFO abgeschnitten würde."""
     return [
-        f"{v.spec.label}: {len(v.value)} Zeichen, Platz für {v.width} "
+        f"{v.spec.label}: {len(v.nfo_value)} Zeichen, Platz für {v.width} "
         f"- abgeschnitten zu {v.truncated!r}"
         for v in views if v.overflows
     ]

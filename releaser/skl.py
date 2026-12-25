@@ -19,6 +19,7 @@ als Fortsetzungszeile fuer Umbrueche und CD-Trenner.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
@@ -35,7 +36,7 @@ from .tags import (
     TagDef,
     apply_charcase,
 )
-from .text import fit_codepage, read_template, to_ascii, wrap_value
+from .text import fit_codepage, nfo_text, read_template, to_ascii, wrap_value
 
 
 # =============================================================== Zeilen-Parsing
@@ -150,7 +151,25 @@ _CONTROL = {chr(c) for c in range(32)} | {chr(127)}
 
 
 def strip_control(value: str) -> str:
+    # Ein Zeilenumbruch im Tag trennt Woerter - ersatzlos gestrichen klebten
+    # sie aneinander ("Teil 1Teil 2")
+    if any(c in value for c in "\r\n\t"):
+        value = re.sub(r"[\r\n\t]+", " ", value).strip()
     return "".join(c for c in value if c not in _CONTROL)
+
+
+def nfo_value(name: str, value: str, settings: Settings) -> str:
+    """Der Wert eines Tags mit den Zeichen, die in der .nfo stehen.
+
+    Vor dem Umbrechen und Ausrichten, nicht erst beim Schreiben: Aus "ü"
+    wird "ue", aus "™" wird "TM" - je zwei Zeichen statt einem. Adressen
+    behalten ihre Umlaute: "mueller.de" ist eine andere als "müller.de".
+    """
+    if name in settings.charcase_exempt:
+        value = fit_codepage(value, settings.codepage)
+    else:
+        value = nfo_text(value, settings.codepage)
+    return to_ascii(value) if settings.ascii_conversion else value
 
 
 def render_line(pl: ParsedLine, ctx: Context) -> str:
@@ -161,11 +180,7 @@ def render_line(pl: ParsedLine, ctx: Context) -> str:
     for f in sorted(pl.fields, key=lambda x: x.start, reverse=True):
         value = strip_control(f.tag.resolve(ctx) or "")
         value = apply_charcase(f.tag.name, value, ctx.settings)
-        if ctx.settings.ascii_conversion:
-            value = to_ascii(value)
-        # Vor dem Ausrichten, nicht erst beim Schreiben: aus "™" wird "TM"
-        value = fit_codepage(value, ctx.settings.codepage)
-        _place(buf, f, value)
+        _place(buf, f, nfo_value(f.tag.name, value, ctx.settings))
     return "".join(buf)
 
 
@@ -208,10 +223,10 @@ class TrackBlock(Block):
                 out.append(render_line(self.cont, _with(ctx, track_text="")))
             for track in disc.tracks:
                 # Vor dem Umbrechen anpassen - sonst rechnete der Umbruch mit
-                # "™" und die Zeile wurde mit "TM" zu lang
-                title = fit_codepage(
-                    compose_track_title(track, ctx.settings, release),
-                    ctx.settings.codepage)
+                # "ü" und die Zeile wurde mit "ue" zu lang
+                title = nfo_value(
+                    "Trk", compose_track_title(track, ctx.settings, release),
+                    ctx.settings)
                 if (ctx.settings.wrap_tracklist and self.cont is not None
                         and main_w and cont_w > 0):
                     # Erste Zeile so breit wie das Hauptfeld, der Rest so
@@ -256,7 +271,8 @@ class TextBlock(Block):
         # Umbruchreste der ersten Notiz landen schon in der Fortsetzungszeile
         # und muessen deshalb deren Breite haben.
         wrapped: list[str] = []
-        for line in (fit_codepage(l, ctx.settings.codepage) for l in raw_lines):
+        name = "Rnotes" if self.scope is Scope.NOTES else "Gnews"
+        for line in (nfo_value(name, l, ctx.settings) for l in raw_lines):
             if self.cont is None:
                 width, first = main_w, None
             else:

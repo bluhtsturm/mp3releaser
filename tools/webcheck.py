@@ -287,6 +287,27 @@ def build_steps(checker: Checker) -> None:
                           f"Überlänge wird rot markiert ({data})"),
                  c.next()))
 
+    def step_umlauts_count_double():
+        # Die .nfo schreibt "ö" als "oe" - der Zaehler rechnet damit. Und
+        # Notizen sind mehrzeilig: Ein einzeiliges Feld klebte die Zeilen
+        # beim Einfuegen aneinander.
+        c.js("""
+             const album = [...document.querySelectorAll(
+                 '#form [data-field="album"]')].find(i => i.dataset.width);
+             album.value = 'Größe';
+             album.dispatchEvent(new Event('input'));
+             const notes = document.querySelector('#form [data-field="notes"]');
+             notes.value = 'eins\\nzwei';
+             JSON.stringify({counter: album.nextElementSibling.textContent,
+                             notes: notes.value.split('\\n').length})
+             """,
+             lambda data: (
+                 c.report(isinstance(data, dict)
+                          and str(data.get("counter")).startswith("7/")
+                          and data.get("notes") == 2,
+                          f"Umlaute zählen wie in der .nfo ({data})"),
+                 c.next()))
+
     def step_plan_dialog():
         c.js("document.getElementById('rename').click(); 'ok'", lambda _: None)
         c.wait("JSON.stringify(document.getElementById('plan').open)",
@@ -521,7 +542,8 @@ def build_steps(checker: Checker) -> None:
                step_load_release, step_groups,
                step_unused_collapsed, step_field_value,
                step_tab_keeps_focus,
-               step_counter_turns_red, step_plan_dialog,
+               step_counter_turns_red, step_umlauts_count_double,
+               step_plan_dialog,
                step_cancel_changes_nothing, step_file_name_by_hand,
                step_letter_case, step_save_settings,
                step_nfo_tab, step_status, step_output, step_produce,
