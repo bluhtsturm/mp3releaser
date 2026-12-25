@@ -1195,6 +1195,28 @@ def test_summary_names_everything_that_was_saved(tmp_path):
     assert "Wörter Groß (capitalize)" in text and "klein (lower)" in text
 
 
+def test_summary_shows_the_template_the_way_it_is_saved(tmp_path, monkeypatch):
+    """Im AppImage liegt die mitgelieferte unter /tmp/.mount_… - bei jedem
+    Start woanders. Der Pfad stand trotzdem in der Bestaetigung."""
+    from releaser.config import Config
+
+    bundled = tmp_path / ".mount_mp3relXYZ/usr/share/mp3releaser/standard.skl"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("NFO")
+    monkeypatch.setenv("APPDIR", str(tmp_path / ".mount_mp3relXYZ"))
+    state = gtkui.build_state(config=Config())
+    text = gtkui.defaults_summary(state, tmp_path / "c.toml")
+    assert "standard.skl (mitgeliefert)" in text and ".mount_" not in text
+
+    own = tmp_path / "eigene.skl"
+    own.write_text("NFO")
+    state.load_template(own)
+    text = gtkui.defaults_summary(state, tmp_path / "c.toml")
+    assert str(own) in text and "mitgeliefert" not in text
+    state.template_path = None
+    assert "(keine)" in gtkui.defaults_summary(state, tmp_path / "c.toml")
+
+
 @needs_gtk
 def test_start_without_arguments_uses_the_saved_settings(tmp_path):
     """So startet das AppImage per Doppelklick. Vorher entstand dabei ein

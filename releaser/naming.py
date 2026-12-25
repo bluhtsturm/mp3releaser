@@ -825,21 +825,36 @@ def _moving_links(root: Optional[Path], stages: Sequence[dict[Path, Path]]
     links: dict[Path, tuple[str, str]] = {}
     if root is None or not stages:
         return links
+    # Ein voller Pfad kann das Release anders nennen als der Aufruf: Der war
+    # vielleicht relativ, oder ein Ordner darueber ist selbst eine Verknuepfung
+    # (/home -> /var/home)
+    aliases = (Path(os.path.abspath(root)),
+               Path(os.path.realpath(root.parent)) / root.name)
     for folder, folders, files in os.walk(root):
         for name in (*folders, *files):
             link = Path(folder, name)
             if not link.is_symlink():
                 continue
             before = os.readlink(link)
+            if os.path.isabs(before):
+                target = Path(os.path.normpath(before))
+                alias = next((alias for alias in aliases
+                              if target.is_relative_to(alias)), None)
+                if alias is None:
+                    continue
+                goal = _remap(root / target.relative_to(alias), stages)
+                goal = Path(os.path.normpath(
+                    alias.parent / os.path.relpath(goal, root.parent)))
+                if goal != target:
+                    links[link] = (before, str(goal))
+                continue
             target = Path(os.path.normpath(link.parent / before))
             if not target.is_relative_to(root):
                 continue
             home = _remap(link, stages).parent
             goal = _remap(target, stages)
             if Path(os.path.normpath(home / before)) != goal:
-                after = (str(goal) if os.path.isabs(before)
-                         else os.path.relpath(goal, home))
-                links[link] = (before, after)
+                links[link] = (before, os.path.relpath(goal, home))
     return links
 
 

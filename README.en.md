@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1200 tests
+python3 -m pytest tests -q          # 1210 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -416,7 +416,8 @@ Both directions now share one function (`rename_stages`).
 **Links.** If `folder.jpg` is only a link to `cover.jpg`, it has to know the new
 name of the cover. Since 0.28.10 links inside the release follow along when they
 point to something in it, and `undo` restores them. Before, they pointed nowhere
-afterwards, and `undo` took them for missing and refused.
+afterwards, and `undo` took them for missing and refused. For links holding a
+full path this works since 0.28.11 no matter how the folder was given.
 
 **The "intro" rule.** The original prefixed files named `intro` with the
 artist to avoid duplicate names. If the pattern already contains `#Artist`,
@@ -1611,7 +1612,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 1200 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1210 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -2121,6 +2122,11 @@ that fails against the old state:
   middle of copying — fine. Found: a link inside the release pointed nowhere
   after renaming and blocked `↶`, and after the crash the partial copy stayed
   forever, invisible in the interface. Both fixed in 0.28.10.
+* **AppImage 0.28.10 tried out**: eleven releases by command line and interface
+  to a second drive and back, plus a name already taken, a full drive and a
+  crash in the middle of copying — fine. Found: with a relative path
+  (`release album`) links holding a full path did not follow along, and
+  `release .` failed when renaming. Fixed in 0.28.11.
 
 ### What is open
 

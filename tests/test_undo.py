@@ -863,3 +863,27 @@ def test_a_failed_rename_leaves_the_links_alone(tmp_path, monkeypatch, back):
         assert (_links(root), sorted(root.rglob("*"))) == (before, names), step
     assert failed > 15
     assert not root.exists()
+
+
+@pytest.mark.parametrize("way", ["voll", "relativ", "umweg"])
+def test_links_with_a_full_path_follow_whatever_the_release_is_called(
+        tmp_path, monkeypatch, way):
+    """Dass sie mitzogen, hing davon ab, wie der Ordner angegeben war."""
+    real = tmp_path / "platte"
+    real.mkdir()
+    root, release = _with_links(real)
+    before, seen = _links(root), _seen(root)
+    (tmp_path / "kurz").symlink_to(real)            # wie /home -> /var/home
+    monkeypatch.chdir(real)
+    given = {"voll": root, "relativ": Path("album"),
+             "umweg": tmp_path / "kurz" / "album"}[way]
+    for track in release.tracks:
+        track.path = str(given / Path(track.path).relative_to(root))
+    _plan, new = service.perform_rename(release, given, NamingProfile())
+    new = real / new.name
+    assert new != root and _seen(new) == seen
+    # Der Pfad in der Verknuepfung behaelt seine Schreibweise
+    target = _links(new)["absolut.txt"]
+    assert target.startswith(f"{new}/"), target
+    undo.undo(undo.last())
+    assert (_links(root), _seen(root)) == (before, seen)
