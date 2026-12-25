@@ -349,6 +349,11 @@ class MountedSource(Source):
                 return f"{mount.name}/{_to_wire(inside)}"
         raise AccessError(f"{path} liegt außerhalb der eingehängten Verzeichnisse")
 
+    def mount_at(self, path: Path) -> Optional[Mount]:
+        """Der Einhängepunkt, der genau hier liegt - None, wenn keiner."""
+        resolved = Path(path).resolve()
+        return next((m for m in self.mounts if m.path == resolved), None)
+
     def is_writable(self, virtual: str) -> bool:
         parts = PurePosixPath(str(virtual).strip("/")).parts
         if not parts:

@@ -55,7 +55,7 @@ docker compose up                                             # the same, in a c
 ./packaging/build.sh                                          # bundle + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1187 tests
+python3 -m pytest tests -q          # 1192 tests
 ```
 
 The core depends on `mutagen` only. The NFO part works without it; the user
@@ -1425,6 +1425,10 @@ for a rename it is the move whose target carries the new folder name. If it
 lies outside what is visible (in the container: no mount), the list goes to
 the roots as before.
 
+If no release was loaded, it stays that way. Up to 0.28.8 the last step (tags)
+loaded the folder shown in the list instead, for example the whole input folder
+as a single release.
+
 ## NFO preview
 
 A third tab shows the finished `.nfo` and changes with every input — you type
@@ -1602,7 +1606,7 @@ explicit opt-in.
 ## Status
 
 The feature set of the original is covered, plus four interfaces (command
-line, guided mode, GTK 4, web) in three delivery forms. 1187 tests, each layer
+line, guided mode, GTK 4, web) in three delivery forms. 1192 tests, each layer
 checked at its own level:
 
 | Level | How it is tested |
@@ -2102,6 +2106,11 @@ that fails against the old state:
   names cost a file when the run was aborted or undone. When moving between two
   drives, a failed run could delete another run's folder. And of two windows
   sharing a session, one confirmed what the other had planned.
+* **AppImage tried with 0.28.8**: command line and desktop fine. Found: undoing
+  everything with `↶` while no release was loaded left the whole input folder
+  loaded as one release, and "Release erstellen" would have tagged and renamed
+  all releases in it together. Since 0.28.9 `↶` only reloads what was loaded
+  before, and a mounted folder can no longer be renamed or moved itself.
 
 ### What is open
 

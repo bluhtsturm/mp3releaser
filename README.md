@@ -51,7 +51,7 @@ docker compose up                                             # dieselbe im Cont
 ./packaging/build.sh                                          # Bündel + AppImage
 python3 -m releaser metrics --compare cli.json appimage.json container.json
 
-python3 -m pytest tests -q          # 1187 Tests
+python3 -m pytest tests -q          # 1192 Tests
 ```
 
 Abhängigkeit des Kerns: `mutagen`. Der NFO-Teil kommt ohne aus, die
@@ -1432,6 +1432,10 @@ Umbenennen ist es die Bewegung, deren Ziel den neuen Ordnernamen trägt.
 Liegt er außerhalb des Sichtbaren (im Container: kein Einhängepunkt), geht es
 wie bisher zur Wurzel.
 
+War kein Release eingelesen, bleibt es dabei. Bis 0.28.8 las der letzte Schritt
+(Tags) dann den Ordner ein, den die Liste zeigte, also etwa den ganzen Eingang
+als ein einziges Release.
+
 ## NFO-Vorschau
 
 Ein dritter Reiter zeigt die fertige `.nfo` und ändert sich bei jeder
@@ -1609,7 +1613,7 @@ gibt es `--batch` als ausdrückliches Opt-in.
 
 Der Funktionsumfang des Originals ist abgedeckt, dazu vier Oberflächen
 (Kommandozeile, geführter Modus, GTK 4, Web) in drei Auslieferungsformen.
-1187 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
+1192 Tests, jede Schicht auf ihrer eigenen Ebene geprüft:
 
 | Ebene | wie geprüft |
 |---|---|
@@ -2127,6 +2131,12 @@ gegen den alten Stand fehlschlägt:
   Beim Verschieben zwischen zwei Laufwerken konnte ein gescheiterter Lauf den
   Ordner eines anderen löschen. Und von zwei Fenstern derselben Sitzung
   bestätigte das eine, was das andere geplant hatte.
+* **AppImage mit 0.28.8 durchgespielt**: Kommandozeile und Desktop in Ordnung.
+  Gefunden: Wer ohne eingelesenes Release alles mit `↶` zurücknahm, hatte danach
+  den ganzen Eingang als ein Release geladen, und „Release erstellen“ hätte alle
+  Releases darin gemeinsam getaggt und umbenannt. Seit 0.28.9 liest `↶` nur neu
+  ein, was schon eingelesen war, und ein eingehängter Ordner lässt sich nicht
+  mehr selbst umbenennen oder verschieben.
 
 ### Was offen ist
 

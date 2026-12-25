@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from hashlib import sha256
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from . import service
 from .browse import AccessError, Entry, LocalSource, Source
@@ -167,6 +167,28 @@ class AppState:
             return False
         self.say(f"{what} nicht möglich: dieser Ordner ist nur lesend "
                  "eingehängt.", Level.ERROR)
+        self._changed()
+        return True
+
+    def _refuse_mount(self, what: str, plan: Optional[RenamePlan]) -> bool:
+        """Ein eingehängter Ordner ist kein Release.
+
+        Umbenannt oder verschoben hätte er für alle seinen Platz verloren,
+        samt der übrigen Releases darin. ``plan`` ist der Umbenennungsplan;
+        ``None``, wenn es ums Verschieben geht.
+        """
+        from .browse import MountedSource
+
+        if not isinstance(self.source, MountedSource) or self.root is None:
+            return False
+        if plan is not None and all(op.kind != "root" for op in plan.changes):
+            return False
+        mount = self.source.mount_at(self.root)
+        if mount is None:
+            return False
+        self.say(f"{what} nicht möglich: „{mount.name}“ ist der eingehängte "
+                 "Ordner selbst, kein Release. Bitte den Ordner des Releases "
+                 "darin einlesen.", Level.ERROR)
         self._changed()
         return True
 
@@ -515,8 +537,10 @@ class AppState:
         return True
 
     def reload(self) -> bool:
+        """Liest das eingelesene Release neu. Ohne eines geschieht nichts:
+        ``current_path`` nennt dann nur den Ordner, den die Liste zeigt."""
         return (self.load(self.current_path, same_release=True)
-                if self.current_path else False)
+                if self.release is not None and self.current_path else False)
 
     def load_template(self, path: str | Path) -> bool:
         try:
@@ -730,8 +754,11 @@ class AppState:
 
         if entry.kind is undo.Kind.TAGS:
             # Die Dateien liegen noch da, nur ihre Tags sind andere - neu
-            # einlesen, damit die Felder den Stand der Dateien zeigen.
-            if self.current_path:
+            # einlesen, damit die Felder den Stand der Dateien zeigen. Aber
+            # nur, wenn es das eingelesene Release ist: Frueher stand sonst
+            # der ganze Eingang als ein einziges Release da, und bei einem
+            # fremden gingen die Eingaben verloren.
+            if self._holds(entry.tags):
                 self.reload()
             # Danach, wie bei den anderen Ruecknahmen: Als letzte Meldung
             # steht, was der Knopf getan hat, nicht "N Track(s) eingelesen".
@@ -787,6 +814,16 @@ class AppState:
                 self._changed()
                 return True
         return False
+
+    def _holds(self, files: Iterable[str]) -> bool:
+        """Gehört eine dieser Dateien zum eingelesenen Release?"""
+        if self.release is None or self.root is None:
+            return False
+        try:
+            root = Path(self.root).resolve()
+            return any(root in Path(file).resolve().parents for file in files)
+        except (OSError, RuntimeError):
+            return False
 
     def _loaded_at(self, path: Path) -> bool:
         """Liegt das eingelesene Release unter ``path`` (oder ist es das)?"""
@@ -1228,8 +1265,11 @@ class AppState:
     def preview_rename(self) -> Optional[RenamePlan]:
         if self.release is None or self.root is None:
             return None
-        self.rename_plan = service.preview_rename(self.release, self.root,
-                                                  self.naming)
+        plan = service.preview_rename(self.release, self.root, self.naming)
+        if self._refuse_mount("Umbenennen", plan):
+            self.rename_plan = None
+            return None
+        self.rename_plan = plan
         for warning in self.rename_plan.warnings:
             self.say(warning, Level.WARNING)
         for collision in self.rename_plan.collisions:
@@ -1251,6 +1291,8 @@ class AppState:
             self._changed()
             return False
         now = service.preview_rename(self.release, self.root, self.naming)
+        if self._refuse_mount("Umbenennen", now):
+            return False
         # Eine inzwischen entstandene Kollision meldet perform_rename genauer
         if now.is_safe and not self._as_shown(now, self.rename_plan, expected):
             return False
@@ -1355,6 +1397,9 @@ class AppState:
             return None
         rename_plan = service.preview_rename(self.release, self.root,
                                              self.naming)
+        if self._refuse_mount("Release erstellen",
+                              None if self.output_path else rename_plan):
+            return None
         if not rename_plan.is_safe:
             for collision in rename_plan.collisions:
                 self.say(collision, Level.ERROR)
@@ -1495,7 +1540,7 @@ class AppState:
         can_write = self.writable
         return {
             Action.OPEN: selected is not None and selected.is_dir,
-            Action.RELOAD: self.current_path is not None,
+            Action.RELOAD: loaded,
             Action.PREVIEW_TAGS: loaded,
             Action.APPLY_TAGS: can_write and bool(self.tag_plan
                                                   and self.tag_plan.changes),

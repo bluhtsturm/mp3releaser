@@ -1,3 +1,43 @@
+# Änderungen – 0.28.9: ↶ lädt nicht mehr den ganzen Eingang
+
+Stand: 25.12.2026 · Version 0.28.8 → **0.28.9**
+
+Gefunden beim Durchspielen des AppImage 0.28.8, vorhanden aber schon länger, in
+Web und Desktop: Wer ein Release mit `↶` ganz zurücknahm, ohne dass eines
+eingelesen war (etwa nach einem Neustart), hatte danach den **ganzen
+angezeigten Ordner** als ein einziges Release geladen. „Release erstellen“ gab
+dann allen Releases im Eingang gemeinsame Tags und neue Dateinamen und benannte,
+wo die Rechte reichten, sogar den Eingangsordner um.
+
+**Ursache.** Nach der Rücknahme von Tags wird das Release neu eingelesen, damit
+die Felder den Stand der Dateien zeigen. Ohne eingelesenes Release nennt
+derselbe Pfad aber den Ordner, den die Liste zeigt.
+
+| | 0.28.8 | 0.28.9 |
+|---|---|---|
+| `↶` für Tags, nichts eingelesen | liest den angezeigten Ordner ein | liest nichts ein |
+| `↶` für Tags, ein **anderes** Release eingelesen | liest es neu ein, Eingaben weg | lässt es, wie es ist |
+| `↶` für Tags, dieses Release eingelesen | liest es neu ein | unverändert |
+| „Release erstellen“ oder „Umbenennen“ für einen eingehängten Ordner selbst (`eingang`) | taggt und benennt alles darin um | abgelehnt, mit Hinweis; geändert wird nichts |
+
+Einlesen und ansehen lässt sich ein eingehängter Ordner weiterhin. Ist genau
+ein Release eingehängt und heißt der Ordner schon richtig, geht auch „Release
+erstellen“ – nur in einen Ausgabeordner verschieben lässt er sich nicht.
+
+## Tests
+
+| | vorher | nachher |
+|---|---|---|
+| Tests | 1187 | 1192 |
+| `pyflakes` | sauber | sauber |
+
+* `tests/test_uistate.py`: `↶` ohne eingelesenes und mit einem anderen Release,
+  eingehängter Ordner mit und ohne Ausgabeordner.
+* `tests/test_web.py`: Nach Neustart und vollständiger Rücknahme ist nichts
+  eingelesen.
+
+---
+
 # Änderungen – 0.28.8: Funde einer externen Durchsicht
 
 Stand: 25.12.2026 · Version 0.28.7 → **0.28.8**
