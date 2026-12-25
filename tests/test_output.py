@@ -6,14 +6,17 @@ indem ``Path.rename`` fuer Wege zwischen den beiden Ordnern genau so scheitert.
 """
 
 import errno
+import os
+import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from releaser import undo
+from releaser import output, undo
 from releaser.model import Disc, Release, Track
 from releaser.output import check_move, move_path, move_release
 
@@ -162,3 +165,84 @@ def test_unwritable_source_folder_is_found_too(tmp_path, no_write):
     root, out, _ = make_tree(tmp_path)
     no_write(root.parent)
     assert "dort fehlt das Schreibrecht" in check_move(root, out)[0]
+
+
+# ============================================ Reste eines abgestürzten Laufs
+
+
+def _leftovers(out: Path) -> None:
+    (out / ".mp3releaser-0123abcd" / "Release").mkdir(parents=True)
+    (out / ".mp3releaser-0123abcd" / "Release" / "01.mp3").write_text("halb")
+    (out / ".mp3releaser-89abcdef-weg").mkdir()
+    # Wartet auf einen neuen Namen - das ist ein Original
+    (out / ".mp3releaser-0123abcd-0").mkdir()
+    (out / ".mp3releaser-0123abcd-z1").write_text("Original")
+    (out / ".mp3releaser-notizen").mkdir()
+    (out / ".mp3releaser-aaaaaaaa").write_text("kein Ordner")
+    (out / ".mp3releaser-bbbbbbbb").symlink_to(out.parent / "wichtig")
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_leftovers_of_a_crash_are_removed(tmp_path, monkeypatch, other_filesystem,
+                                          abandoned):
+    """Unsichtbar in der Oberfläche und so groß wie ein Release."""
+    source, out = tmp_path / "eingang" / "R", tmp_path / "ausgang"
+    source.mkdir(parents=True)
+    (source / "01.mp3").write_text("ganz")
+    out.mkdir()
+    (tmp_path / "wichtig").mkdir()
+    (tmp_path / "wichtig" / "x").write_text("x")
+    _leftovers(out)
+    before = {p.name for p in out.iterdir()}
+    if abandoned:                       # ctime lässt sich nicht zurückstellen
+        monkeypatch.setattr(output, "ABANDONED", -1)
+
+    output.move_path(source, out / "R")
+    gone = {".mp3releaser-0123abcd", ".mp3releaser-89abcdef-weg"}
+    assert {p.name for p in out.iterdir()} == (
+        before - (gone if abandoned else set()) | {"R"})
+    assert (out / "R" / "01.mp3").read_text() == "ganz"
+    assert (tmp_path / "wichtig" / "x").read_text() == "x"
+
+
+def test_a_running_copy_counts_as_busy(tmp_path):
+    """``copy2`` übernimmt ``mtime`` - danach sähe jede Kopie alt aus."""
+    folder = tmp_path / ".mp3releaser-0123abcd"
+    (folder / "R" / "CD1").mkdir(parents=True)
+    earlier = output._last_change(folder)
+    time.sleep(0.05)
+    copied = folder / "R" / "CD1" / "01.mp3"
+    copied.write_text("x")
+    os.utime(copied, (1, 1))
+    os.utime(copied.parent, (1, 1))
+    assert output._last_change(folder) > earlier
+
+
+def test_sweeping_a_running_copy_never_costs_the_original(tmp_path, monkeypatch,
+                                                          other_filesystem):
+    """Hält ein anderer Lauf die Kopie doch für verlassen, scheitert sie."""
+    source, out = tmp_path / "eingang" / "R", tmp_path / "ausgang"
+    source.mkdir(parents=True)
+    out.mkdir()
+    for name in "abc":
+        (source / name).write_text(name)
+    real = shutil.copy2
+    copied = []
+
+    def copy(src, dst, **kwargs):
+        copied.append(src)
+        if len(copied) == 2:
+            other = out / ".mp3releaser-0123abcd"
+            other.mkdir()
+            monkeypatch.setattr(output, "ABANDONED", -1)
+            output._sweep(other)
+            other.rmdir()
+        return real(src, dst, **kwargs)
+
+    monkeypatch.setattr(shutil.copytree, "__defaults__",
+                        tuple(copy if d is real else d
+                              for d in shutil.copytree.__defaults__))
+    with pytest.raises(OSError):
+        output.move_path(source, out / "R")
+    assert sorted(p.name for p in source.iterdir()) == ["a", "b", "c"]
+    assert not (out / "R").exists()

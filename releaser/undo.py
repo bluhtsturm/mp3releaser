@@ -552,7 +552,7 @@ def still_there(entries: list[Entry]) -> list[Entry]:
             targets = [Path(file) for file in (*entry.tags, *entry.created)]
         # Ein relativer Pfad (vor 0.28.8) sagt nicht, wo die Datei liegt -
         # was zufaellig unter ihm zu finden ist, ist nicht gemeint
-        if any(target.is_absolute() and _forward(target, later).exists()
+        if any(target.is_absolute() and os.path.lexists(_forward(target, later))
                for target in targets):
             alive.append(entry)
         later = steps + later
@@ -599,7 +599,10 @@ def _problems(entry: Entry, replaced: Optional[list[Path]] = None
         freed = set(stage.values())
         for src, dst in stage.items():
             location = _forward(dst, later)
-            if not location.exists():
+            # lexists: Auch eine Verknuepfung ins Leere ist noch da. Bis
+            # 0.28.9 machte das Umbenennen selbst welche daraus, und eine
+            # einzige hielt die Ruecknahme auf.
+            if not os.path.lexists(location):
                 missing.append(f"nicht mehr vorhanden: {location}")
             # Der alte Name muss frei sein - oder von einer Datei belegt, die
             # selbst gerade weicht (zwei haben ihre Namen getauscht)
@@ -683,7 +686,7 @@ def undo(entry: Entry, path: Optional[Path] = None,
 
     steps = entry.steps()
     back = [[(dst, src) for src, dst in stage.items()
-             if _forward(dst, steps[index + 1:]).exists()]
+             if os.path.lexists(_forward(dst, steps[index + 1:]))]
             for index, stage in enumerate(steps)]
     back.reverse()
     if entry.kind is Kind.MOVE:
@@ -694,7 +697,8 @@ def undo(entry: Entry, path: Optional[Path] = None,
                 # Container) - dann geht der Rueckweg nur per Kopie.
                 move_path(target, origin)
     else:
-        rename_stages(back)
+        place = release_place(entry)
+        rename_stages(back, place[1] if place else None)
 
     _forget(entry, path)
     return [pair for stage in back for pair in stage]
